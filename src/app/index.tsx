@@ -8,12 +8,32 @@ import { phraseWeb, PhotoTitle } from '@/components/nikonyu/rich-article';
 import { ArticleImage, LoadState, Page, text } from '@/components/nikonyu/ui';
 import { C, CATEGORIES, CATEGORY_ORDER, fonts, type CategoryId } from '@/constants/nikonyu';
 import { useApi } from '@/lib/api';
-import type { ArticleListResponse } from '@/lib/api-types';
+import type { ApiArticle, ArticleListResponse } from '@/lib/api-types';
 import { useRead, useSession } from '@/state/nikonyu-store';
 
 function todayLabel() {
   const d = new Date();
   return `${d.getMonth() + 1}月${d.getDate()}日（${'日月火水木金土'.charAt(d.getDay())}）`;
+}
+
+// 「2026-12-27」→ 12月27日・日曜日。前の日は「きのう」と添える
+function dayLabel(date: string) {
+  const [y, m, d] = date.split('-').map(Number);
+  const day = new Date(y, m - 1, d);
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  return { date: `${m}月${d}日`, week: `${'日月火水木金土'.charAt(day.getDay())}曜日${day.toDateString() === yesterday.toDateString() ? '・きのう' : ''}` };
+}
+
+// 届いた日ごとにまとめる（記事は新しい日から順に並んでいる）
+function groupByDay(articles: ApiArticle[]) {
+  const days: { date: string; articles: ApiArticle[] }[] = [];
+  for (const a of articles) {
+    const date = a.featuredDate ?? '';
+    if (days.at(-1)?.date === date) days.at(-1)!.articles.push(a);
+    else days.push({ date, articles: [a] });
+  }
+  return days;
 }
 
 function openArticle(id: string) {
@@ -139,17 +159,32 @@ export default function TodayScreen() {
         })}
       </ScrollView>
       {archive.length === 0 ? <Text style={styles.empty}>まだ記事がありません</Text> : null}
-      <View style={styles.grid}>
-        {archive.map((a) => (
-          <Pressable key={a.id} accessibilityRole="link" onPress={() => openArticle(a.id)} style={styles.tile}>
-            <View style={styles.tileImage}>
-              <ArticleImage article={a} width="100%" height={130} />
+      {groupByDay(archive).map((day) => (
+        <View key={day.date} style={styles.day}>
+          {/^\d{4}-\d\d-\d\d$/.test(day.date) ? (
+            <View style={styles.dayHead}>
+              <Text accessibilityRole="header" style={styles.dayDate}>
+                {dayLabel(day.date).date}
+              </Text>
+              <Text style={styles.dayWeek}>{dayLabel(day.date).week}</Text>
             </View>
-            <Text style={[styles.rowMeta, { color: CATEGORIES[a.category].fg }]}>{CATEGORIES[a.category].label}</Text>
-            <Text style={[styles.tileTitle, phraseWeb]}>{a.title}</Text>
-          </Pressable>
-        ))}
-      </View>
+          ) : null}
+          <View style={styles.grid}>
+            {day.articles.map((a, i) => {
+              const wide = i === 0 && day.articles.length % 2 === 1; // 奇数のときは1本目を横幅いっぱいにして、すき間を作らない
+              return (
+                <Pressable key={a.id} accessibilityRole="link" onPress={() => openArticle(a.id)} style={wide ? styles.tileWide : styles.tile}>
+                  <View style={styles.tileImage}>
+                    <ArticleImage article={a} width="100%" height={wide ? 200 : 130} />
+                  </View>
+                  <Text style={[styles.rowMeta, { color: CATEGORIES[a.category].fg }]}>{CATEGORIES[a.category].label}</Text>
+                  <Text style={[wide ? styles.rowTitle : styles.tileTitle, phraseWeb, read[a.id] && styles.rowTitleRead]}>{a.title}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      ))}
 
       <Text style={[text.small, styles.note]}>
         {data.sample ? '試作版です。記事とひとことは、すべて架空のサンプルです。' : '試作版です。記事は、海外メディアの内容をもとにAIが書いています。'}
@@ -197,8 +232,13 @@ const styles = StyleSheet.create({
   tab: { minHeight: 48, justifyContent: 'center', borderBottomWidth: 3, borderBottomColor: 'transparent' },
   tabText: { fontFamily: fonts.body, fontSize: 15, fontWeight: '700', color: C.sub },
   empty: { fontFamily: fonts.body, fontSize: 14, color: C.sub, paddingHorizontal: 24, paddingTop: 24 },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', paddingHorizontal: 24, paddingTop: 22, rowGap: 30 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', paddingHorizontal: 24, paddingTop: 16, rowGap: 28 },
+  day: { paddingTop: 36 },
+  dayHead: { flexDirection: 'row', alignItems: 'baseline', gap: 10, paddingHorizontal: 24 },
+  dayDate: { fontFamily: fonts.body, fontSize: 22, lineHeight: 32, fontWeight: '900', color: C.ink },
+  dayWeek: { fontFamily: fonts.body, fontSize: 13, fontWeight: '500', color: C.sub },
   tile: { width: '47.5%', gap: 6 },
+  tileWide: { width: '100%', gap: 6 },
   tileImage: { borderRadius: 8, overflow: 'hidden', marginBottom: 4 },
   tileTitle: { fontFamily: fonts.body, fontSize: 14, lineHeight: 22, fontWeight: '700', color: C.ink },
   note: { textAlign: 'center', marginTop: 48, paddingHorizontal: 24 },

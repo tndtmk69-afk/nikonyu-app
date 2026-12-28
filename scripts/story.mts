@@ -116,6 +116,37 @@ const PHOTO_SYSTEM = `ニュース記事の途中に入れる資料写真を、�
 人が主役の写真、記事と違う場所だと誤解される写真、暗い印象の写真は選びません。合うものがなければ index を -1 にします。
 caption には、どこの何の写真かを日本語で35文字以内で書きます。タイトルに建物や場所の名前があれば、その名前を書きます。タイトルから分かることだけを書き、記事の出来事そのものの写真だとは書かないでください。`;
 
+const REACTION_SYSTEM = `英語のニュース記事の本文から、その出来事や動画を「見た人・読んだ人の反応」として紹介されている言葉だけを抜き出します。
+- 対象：SNSや動画のコメント、ネットの声、視聴者や読者の感想。
+- 対象外：記事に登場する本人・家族・関係者・専門家・記者の言葉、記者自身の感想、「多くの人が感動した」のような言葉そのものがない説明。
+- original：本文にある言葉を、一字一句そのまま英語で書き写す。
+- ja：自然な日本語の話し言葉に短く訳す（50文字以内）。元にない気持ちや意味を足さない。長いときは、訳す部分を選んでよい。かぎかっこは付けない。
+- where：どこの声か（例「YouTubeのコメント」「TikTokのコメント」「読者の声」）。人の名前やアカウント名は書かない。
+多くても3つ。似た褒め言葉ばかりにせず、その人らしい具体的な話や、くすっとする言葉を優先する。なければ空の配列にする。`;
+const REACTION_SCHEMA = object({ reactions: list(object({ original: str(400), ja: str(70), where: str(24) }), 0, 3) });
+
+const letters = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+// 元記事の本文で紹介されている読者の声を抜き出す。AIの作り話を載せないよう、元の英文が本文にあるものだけを使う
+export async function findReactions(source: string): Promise<{ text: string; where: string }[]> {
+  try {
+    const { reactions } = await generateJson<{ reactions: { original: string; ja: string; where: string }[] }>({
+      model: GEMINI_MODELS.fast,
+      system: REACTION_SYSTEM,
+      input: source,
+      schema: REACTION_SCHEMA,
+      maxOutputTokens: 1536,
+    });
+    const body = letters(source);
+    return reactions
+      .filter((r) => r.ja && letters(r.original).length >= 12 && body.includes(letters(r.original)))
+      .map((r) => ({ text: r.ja.replace(/^「|」$/g, ''), where: r.where }));
+  } catch (e) {
+    console.warn(`   読者の声を探せませんでした：${(e as Error).message}`);
+    return [];
+  }
+}
+
 // 記事の中のすべての文に、直しを当てはめる
 function applyFixes(draft: Draft, fixes: { wrong: string; right: string }[]): Draft {
   const fix = (text: string) => fixes.reduce((t, f) => (f.wrong ? t.replace(f.wrong, f.right) : t), text).trim();
@@ -189,6 +220,7 @@ export async function writeStory(source: string, sourceName: string): Promise<Wr
       sections: draft.sections,
       quote: draft.quote.text && draft.quote.who ? draft.quote : null,
       comment: draft.comment,
+      reactions: await findReactions(source),
       photo: await pickPhoto(draft),
     },
   };

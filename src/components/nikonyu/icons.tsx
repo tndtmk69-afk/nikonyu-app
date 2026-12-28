@@ -1,6 +1,6 @@
 import Svg, { Circle, Ellipse, G, Path, Rect } from 'react-native-svg';
 
-import type { CategoryId, StampKind } from '@/constants/nikonyu';
+import { STAMPS, type CategoryId, type StampKind } from '@/constants/nikonyu';
 import type { AvatarKind } from '@/data/articles';
 
 const HEART = 'M0 5C-6 1-7-3-4.5-5C-2.5-6.5-.5-5.5 0-3.5C.5-5.5 2.5-6.5 4.5-5C7-3 6 1 0 5Z';
@@ -48,45 +48,55 @@ export function CategoryIcon({ id, color, bg, size = 12 }: { id: CategoryId | 'a
   );
 }
 
-export function StampFace({ kind, size = 42 }: { kind: StampKind; size?: number }) {
+// スタンプの絵。形ごとに1色と小さな顔だけで描く。
+// 押す前は淡い色に濃い色の顔、押すと濃い色に白い顔になる
+export function StampFace({ kind, size = 42, on = false }: { kind: StampKind; size?: number; on?: boolean }) {
+  const { tint, ring } = STAMPS.find((s) => s.kind === kind)!;
+  const shape = on ? ring : tint;
+  const face = on ? '#FFFFFF' : ring;
+  const line = { stroke: face, strokeWidth: 2.6, fill: 'none', strokeLinecap: 'round', strokeLinejoin: 'round' } as const;
   return (
     <Svg width={size} height={size} viewBox="0 0 48 48">
       {kind === 'hokko' ? (
         <G>
-          <Circle cx="24" cy="24" r="20" fill="#FFC9D4" />
-          <Path d="M14 22q3.5-4 7 0M27 22q3.5-4 7 0" stroke={INK} strokeWidth="2.6" fill="none" strokeLinecap="round" />
-          <Ellipse cx="13.5" cy="28" rx="4" ry="2.6" fill="#FF8FA3" />
-          <Ellipse cx="34.5" cy="28" rx="4" ry="2.6" fill="#FF8FA3" />
-          <Path d="M20 29q4 4 8 0" stroke={INK} strokeWidth="2.4" fill="none" strokeLinecap="round" />
-          <Path transform="translate(39 9) scale(0.85)" d={HEART} fill="#FF6F8E" />
+          <Path
+            d="M24 40C11.5 31.5 6.5 25 6.5 18.2 6.5 12.4 10.8 8.5 15.8 8.5c3.4 0 6.4 1.8 8.2 4.8 1.8-3 4.8-4.8 8.2-4.8 5 0 9.3 3.9 9.3 9.7C41.5 25 36.5 31.5 24 40z"
+            fill={shape}
+            stroke={shape}
+            strokeWidth="4"
+            strokeLinejoin="round"
+          />
+          <Path d="M14.5 21.5q2.6-3.2 5.2 0M28.3 21.5q2.6-3.2 5.2 0M21 26q3 2.8 6 0" {...line} />
         </G>
       ) : null}
       {kind === 'sugoi' ? (
         <G>
-          <Path d="M24 5l5.4 11 12.1 1.8-8.8 8.5 2.1 12.1L24 32.7l-10.8 5.7 2.1-12.1-8.8-8.5 12.1-1.8z" fill="#FFB547" stroke="#FFB547" strokeWidth="4" strokeLinejoin="round" />
-          <Circle cx="20" cy="22" r="2" fill={INK} />
-          <Circle cx="28" cy="22" r="2" fill={INK} />
-          <Path d="M20.5 26.5h7a3.5 3.5 0 0 1-7 0z" fill={INK} />
-          <Ellipse cx="16.5" cy="27" rx="2.4" ry="1.6" fill="#FF8F7A" />
-          <Ellipse cx="31.5" cy="27" rx="2.4" ry="1.6" fill="#FF8F7A" />
-          <Path d="M42 33l1.2 2.8 2.8 1.2-2.8 1.2-1.2 2.8-1.2-2.8-2.8-1.2 2.8-1.2z" fill="#FFD27A" />
+          <Path
+            d="M24 6.5l5.2 10.6 11.7 1.7-8.5 8.2 2 11.6L24 33.1l-10.4 5.5 2-11.6-8.5-8.2 11.7-1.7z"
+            fill={shape}
+            stroke={shape}
+            strokeWidth="6"
+            strokeLinejoin="round"
+          />
+          <Circle cx="19" cy="22" r="1.9" fill={face} />
+          <Circle cx="29" cy="22" r="1.9" fill={face} />
+          <Ellipse cx="24" cy="27.6" rx="2.3" ry="2.8" fill={face} />
         </G>
       ) : null}
       {kind === 'kusu' ? (
         <G>
-          <Circle cx="24" cy="24" r="20" fill="#FFE07A" />
-          <Path d="M13 18l6 3-6 3M35 18l-6 3 6 3" stroke={INK} strokeWidth="2.6" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-          <Path d="M15 28h18c-1 6-5 9-9 9s-8-3-9-9z" fill={INK} />
-          <Path d="M19.5 34c1.4-1.5 3-2.3 4.5-2.3s3.1.8 4.5 2.3c-1.3 1.5-2.8 2.4-4.5 2.4s-3.2-.9-4.5-2.4z" fill="#FF8FA3" />
+          <Circle cx="24" cy="24" r="16" fill={shape} />
+          {[0, 1, 2, 3, 4, 5, 6, 7].map((n) => (
+            <Circle key={n} cx={24 + 14.2 * Math.cos((n * Math.PI) / 4)} cy={24 + 14.2 * Math.sin((n * Math.PI) / 4)} r="7" fill={shape} />
+          ))}
+          <Path d="M15.6 19.4l4 2.2-4 2.2M32.4 19.4l-4 2.2 4 2.2" {...line} />
+          <Path d="M18.4 27.2h11.2a5.6 5.6 0 0 1-11.2 0z" fill={face} stroke={face} strokeWidth="1.4" strokeLinejoin="round" />
         </G>
       ) : null}
       {kind === 'jin' ? (
         <G>
-          <Circle cx="24" cy="24" r="20" fill="#C4D3FF" />
-          <Path d="M14 21q3.5 3 7 0M27 21q3.5 3 7 0" stroke={INK} strokeWidth="2.6" fill="none" strokeLinecap="round" />
-          <Path d="M33.5 24.5c1.7 2.5 2.7 4.1 2.7 5.4a2.7 2.7 0 0 1-5.4 0c0-1.3 1-2.9 2.7-5.4z" fill="#4D9BFF" />
-          <Path d="M20 31q4 2.6 8 0" stroke={INK} strokeWidth="2.4" fill="none" strokeLinecap="round" />
-          <Ellipse cx="13.5" cy="27" rx="3.4" ry="2.2" fill="#FFB3C1" />
+          <Path d="M24 6.5C30.8 15 38.5 21.8 38.5 29.3a14.5 14.5 0 0 1-29 0C9.5 21.8 17.2 15 24 6.5z" fill={shape} stroke={shape} strokeWidth="3" strokeLinejoin="round" />
+          <Path d="M15.8 27.2q2.6 2.6 5.2 0M27 27.2q2.6 2.6 5.2 0M21.6 33.4q2.4 1.8 4.8 0" {...line} />
         </G>
       ) : null}
     </Svg>

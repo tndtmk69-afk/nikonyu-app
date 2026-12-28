@@ -4,8 +4,9 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CommentRow } from '@/components/nikonyu/comment';
-import { BackIcon, ChatIcon, Fukumaru, StampFace } from '@/components/nikonyu/icons';
+import { BackIcon, ChatIcon, Fukumaru } from '@/components/nikonyu/icons';
 import { ArticleStory, PhotoTitle } from '@/components/nikonyu/rich-article';
+import { StampButton } from '@/components/nikonyu/stamp-button';
 import { BackHeader, LoadState, Page, text } from '@/components/nikonyu/ui';
 import { C, CATEGORIES, fonts, STAMPS, type StampKind } from '@/constants/nikonyu';
 import { api, useApi } from '@/lib/api';
@@ -68,15 +69,7 @@ export default function ArticleScreen() {
         <View style={styles.stampRow}>
           {STAMPS.map((s) => {
             const on = article.myStamps.includes(s.kind);
-            return (
-              <Pressable key={s.kind} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={() => toggleStamp(s.kind)} style={styles.stamp}>
-                <View style={[styles.stampFace, on && { backgroundColor: s.tint, borderColor: s.ring }]}>
-                  <StampFace kind={s.kind} size={44} />
-                </View>
-                <Text style={styles.stampLabel}>{s.label}</Text>
-                <Text style={[styles.stampCount, on && styles.stampCountOn]}>{article.stamps[s.kind].toLocaleString('ja-JP')}</Text>
-              </Pressable>
-            );
+            return <StampButton key={s.kind} kind={s.kind} label={s.label} on={on} count={article.stamps[s.kind]} onPress={() => toggleStamp(s.kind)} />;
           })}
         </View>
         {notice ? <Text style={styles.notice}>{notice}</Text> : null}
@@ -108,7 +101,7 @@ export default function ArticleScreen() {
         <View style={styles.done}>
           <Fukumaru pose="jin" size={72} />
           <View style={styles.doneText}>
-            <Text style={styles.doneTitle}>今日のにこにゅーは、これで全部です</Text>
+            <Text style={styles.doneTitle}>今日の分は、これで全部です</Text>
             <Text style={styles.doneSub}>今日もいい日になりますように</Text>
           </View>
         </View>
@@ -130,11 +123,6 @@ const styles = StyleSheet.create({
   back: { position: 'absolute', left: 16, width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.94)' },
   block: { paddingHorizontal: 24, paddingTop: 56, gap: 20 },
   stampRow: { flexDirection: 'row', justifyContent: 'space-between' },
-  stamp: { alignItems: 'center', gap: 4, minWidth: 68 },
-  stampFace: { width: 68, height: 68, borderRadius: 34, borderWidth: 2, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
-  stampLabel: { fontFamily: fonts.body, fontSize: 13, fontWeight: '700', color: C.ink },
-  stampCount: { fontFamily: fonts.body, fontSize: 13, color: C.sub },
-  stampCountOn: { fontWeight: '700', color: C.ink },
   notice: { fontFamily: fonts.body, fontSize: 13, lineHeight: 20, color: C.danger },
   commentsButton: { minHeight: 52, borderRadius: 8, backgroundColor: C.ink, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   commentsButtonText: { fontFamily: fonts.body, fontSize: 15, fontWeight: '700', color: '#FFFFFF' },

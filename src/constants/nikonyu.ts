@@ -42,9 +42,10 @@ export const CATEGORY_ORDER: CategoryId[] = ['sugoi', 'hokkori', 'kusu', 'iyashi
 
 export type StampKind = 'hokko' | 'sugoi' | 'kusu' | 'jin';
 
+// tint は押す前の淡い色、ring は押したあとの濃い色
 export const STAMPS: { kind: StampKind; label: string; tint: string; ring: string }[] = [
-  { kind: 'hokko', label: 'ほっこり', tint: '#FFF0F3', ring: '#FF8FA3' },
-  { kind: 'sugoi', label: 'すごい', tint: '#FFF1E3', ring: '#FFB547' },
-  { kind: 'kusu', label: 'くすっ', tint: '#FFF8D6', ring: '#E8C040' },
-  { kind: 'jin', label: 'じーん', tint: '#EEF2FF', ring: '#8FA8FF' },
+  { kind: 'hokko', label: 'ほっこり', tint: '#FCE3E6', ring: '#E8596E' },
+  { kind: 'sugoi', label: 'すごい', tint: '#FDE9D2', ring: '#EE8A1D' },
+  { kind: 'kusu', label: 'くすっ', tint: '#FBF0C4', ring: '#D9A300' },
+  { kind: 'jin', label: 'じーん', tint: '#E1E8FC', ring: '#4F74E3' },
 ];

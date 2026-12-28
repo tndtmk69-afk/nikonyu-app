@@ -159,6 +159,21 @@ export function ArticleStory({ article }: { article: ApiArticle }) {
         </View>
       ) : null}
 
+      {story?.reactions?.length ? (
+        <View style={styles.section}>
+          <Text accessibilityRole="header" style={[styles.heading, headingWeb]}>
+            見た人の声
+          </Text>
+          {story.reactions.map((r) => (
+            <View key={r.text} style={styles.reaction}>
+              <Text style={styles.reactionText}>「{r.text}」</Text>
+              <Text style={styles.reactionWhere}>{r.where}</Text>
+            </View>
+          ))}
+          <Text style={styles.credit}>元記事で紹介されていた声を、短く訳したものです</Text>
+        </View>
+      ) : null}
+
       {story?.comment ? (
         <View style={styles.comment}>
           <Fukumaru size={72} />
@@ -211,6 +226,9 @@ const styles = StyleSheet.create({
   quote: { paddingHorizontal: PAD, paddingTop: 56, gap: 14 },
   quoteText: { fontFamily: fonts.body, fontSize: 23, lineHeight: 36, fontWeight: '700' },
   quoteWho: { fontFamily: fonts.body, fontSize: 13, color: C.sub },
+  reaction: { gap: 4, paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: C.rule },
+  reactionText: { fontFamily: fonts.body, fontSize: 16, lineHeight: 28, fontWeight: '500', color: C.ink },
+  reactionWhere: { fontFamily: fonts.body, fontSize: 12, lineHeight: 19, color: C.sub },
   comment: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: PAD, marginTop: 48 },
   commentBody: { flex: 1, gap: 6 },
   commentName: { fontFamily: fonts.body, fontSize: 13, fontWeight: '700', color: C.sunInk },

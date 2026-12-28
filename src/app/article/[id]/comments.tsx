@@ -74,7 +74,7 @@ export default function CommentsScreen() {
       <View style={styles.stampRow}>
         {STAMPS.map((s) => (
           <View key={s.kind} style={styles.stampChip}>
-            <StampFace kind={s.kind} size={22} />
+            <StampFace kind={s.kind} size={22} on />
             <Text style={styles.stampChipText}>{article.stamps[s.kind].toLocaleString('ja-JP')}</Text>
           </View>
         ))}
