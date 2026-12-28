@@ -3,7 +3,7 @@ import Constants from 'expo-constants';
 import * as Crypto from 'expo-crypto';
 import { Image } from 'expo-image';
 import * as Linking from 'expo-linking';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -11,8 +11,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Fukumaru } from '@/components/nikonyu/icons';
 import { fonts } from '@/constants/nikonyu';
-import type { LoginResponse } from '@/lib/api-types';
-import { LINE_CHANNEL_ID, lineDiscovery } from '@/lib/line-auth';
+import { finishLogin, LINE_CHANNEL_ID, lineDiscovery, safeFrom, startWebLogin } from '@/lib/line-auth';
 import { setSession, useSession } from '@/state/nikonyu-store';
 
 function goBack() {
@@ -43,7 +42,8 @@ function useClientRedirectUri() {
 export default function LoginScreen() {
   const shownRedirectUri = useClientRedirectUri();
   const [nonce] = useState(() => Crypto.randomUUID());
-  const [request, , promptAsync] = useAuthRequest(
+  const { from } = useLocalSearchParams<{ from?: string }>(); // ログインしたあとに戻るページ
+  const [request] = useAuthRequest(
     {
       clientId: LINE_CHANNEL_ID,
       redirectUri,
@@ -57,27 +57,6 @@ export default function LoginScreen() {
   const profile = session?.profile ?? null;
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-
-  // LINEのログイン画面を開き、戻ってきた認可コードを返す（キャンセルや失敗は null）
-  async function getCodeOnWeb() {
-    let result: Awaited<ReturnType<typeof promptAsync>>;
-    try {
-      result = await promptAsync();
-    } catch {
-      // ブラウザがポップアップを止めたとき
-      setError('LINEのログイン画面を開けませんでした。ブラウザのポップアップを許可して、もう一度押してください');
-      return null;
-    }
-    if (result.type === 'error') {
-      setError(
-        result.params.error === 'access_denied'
-          ? 'ログインがキャンセルされました'
-          : (result.params.error_description ?? 'ログインに失敗しました')
-      );
-      return null;
-    }
-    return result.type === 'success' ? result.params.code : null;
-  }
 
   async function getCodeOnNative() {
     if (!request?.url) return null;
@@ -96,24 +75,27 @@ export default function LoginScreen() {
     return typeof params.code === 'string' ? params.code : null;
   }
 
-  async function handleLogin() {
-    const codeVerifier = request?.codeVerifier;
-    if (!codeVerifier || !redirectUri) return;
+  async function handleLogin(withoutApp = false) {
+    if (!request?.url || !request.codeVerifier || !redirectUri) return;
+    const { codeVerifier } = request;
     setError(null);
 
-    const code = Platform.OS === 'web' ? await getCodeOnWeb() : await getCodeOnNative();
-    if (!code) return;
+    if (Platform.OS === 'web') {
+      setLoading(true);
+      try {
+        startWebLogin(request.url, { state: request.state, codeVerifier, nonce, redirectUri, from: safeFrom(from) }, withoutApp);
+      } catch {
+        setLoading(false);
+        setError('ログインに必要な情報をブラウザに保存できませんでした。プライベートブラウズを解除して、もう一度お試しください');
+      }
+      return;
+    }
 
+    const code = await getCodeOnNative();
+    if (!code) return;
     setLoading(true);
     try {
-      const res = await fetch('/api/line/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code, redirectUri, codeVerifier, nonce }),
-      });
-      const data = (await res.json()) as LoginResponse & { error?: string };
-      if (!res.ok) throw new Error(data.error);
-      setSession({ token: data.token, profile: { userId: data.userId, name: data.name, picture: data.picture } });
+      await finishLogin({ code, redirectUri, codeVerifier, nonce });
       goBack();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -150,7 +132,7 @@ export default function LoginScreen() {
           <Pressable
             accessibilityRole="button"
             disabled={!configured || !request || loading}
-            onPress={handleLogin}
+            onPress={() => handleLogin()}
             style={({ pressed }) => [
               styles.lineButton,
               (!configured || !request || loading) && styles.disabled,
@@ -167,6 +149,12 @@ export default function LoginScreen() {
               LINEのチャネルIDが未設定です。.env.local に EXPO_PUBLIC_LINE_CHANNEL_ID を書いて、開発サーバーを起動し直してください。
             </Text>
           ) : null}
+          {Platform.OS === 'web' ? (
+            <Pressable accessibilityRole="button" disabled={!configured || !request || loading} onPress={() => handleLogin(true)} style={styles.withoutApp}>
+              <Text style={styles.withoutAppText}>LINEアプリでうまくいかないときは、こちら</Text>
+              <Text style={styles.small}>LINEに登録したメールアドレスなどでログインします</Text>
+            </Pressable>
+          ) : null}
           <Pressable onPress={goBack}>
             <Text style={styles.small}>あとで</Text>
           </Pressable>
@@ -175,12 +163,14 @@ export default function LoginScreen() {
 
       {error ? <Text style={styles.error}>{error}</Text> : null}
 
-      <View style={styles.devInfo}>
-        <Text style={styles.small}>LINE Developersに登録するコールバックURL</Text>
-        <Text selectable style={styles.code}>
-          {shownRedirectUri}
-        </Text>
-      </View>
+      {__DEV__ ? (
+        <View style={styles.devInfo}>
+          <Text style={styles.small}>LINE Developersに登録するコールバックURL</Text>
+          <Text selectable style={styles.code}>
+            {shownRedirectUri}
+          </Text>
+        </View>
+      ) : null}
     </SafeAreaView>
   );
 }
@@ -229,6 +219,18 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 16,
     fontWeight: '700',
+  },
+  withoutApp: {
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  withoutAppText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#2A2730',
+    textDecorationLine: 'underline',
   },
   disabled: {
     opacity: 0.4,

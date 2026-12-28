@@ -1,6 +1,6 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CommentRow } from '@/components/nikonyu/comment';
@@ -11,7 +11,7 @@ import { BackHeader, LoadState, Page, text } from '@/components/nikonyu/ui';
 import { C, CATEGORIES, fonts, STAMPS, type StampKind } from '@/constants/nikonyu';
 import { api, useApi } from '@/lib/api';
 import type { ArticleDetailResponse, ArticleListResponse } from '@/lib/api-types';
-import { lineShareUrl, shareArticle } from '@/lib/share';
+import { openLineShare, shareArticle } from '@/lib/share';
 import { markRead, useRead } from '@/state/nikonyu-store';
 
 export default function ArticleScreen() {
@@ -85,7 +85,7 @@ export default function ArticleScreen() {
       <View style={styles.block}>
         <Text style={text.h2}>だれかに教える</Text>
         <View style={styles.shareRow}>
-          <Pressable accessibilityRole="link" onPress={() => Linking.openURL(lineShareUrl(article.id))} style={[styles.shareButton, styles.shareLine]}>
+          <Pressable accessibilityRole="link" onPress={() => openLineShare(article.id, article.title)} style={[styles.shareButton, styles.shareLine]}>
             <Text style={styles.shareLineText}>LINEで送る</Text>
           </Pressable>
           <Pressable accessibilityRole="button" onPress={share} style={styles.shareButton}>

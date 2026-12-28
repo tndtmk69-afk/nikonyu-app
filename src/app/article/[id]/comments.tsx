@@ -125,7 +125,7 @@ function Composer({ article, sample, onPosted }: { article: ApiArticle; sample: 
             accessibilityRole="button"
             onPress={() => {
               if (session) setSession(null);
-              router.push('/login');
+              router.push({ pathname: '/login', params: { from: `/article/${article.id}/comments` } });
             }}
             style={styles.lineButton}>
             <Text style={styles.lineButtonText}>LINEでログイン</Text>

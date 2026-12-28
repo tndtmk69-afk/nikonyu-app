@@ -1,4 +1,4 @@
-import { Platform, Share } from 'react-native';
+import { Linking, Platform, Share } from 'react-native';
 
 import { SITE } from '@/constants/site';
 
@@ -8,7 +8,14 @@ export function shareUrl(id: string) {
   return `${origin}/s/${id}`;
 }
 
-export const lineShareUrl = (id: string) => `https://social-plugins.line.me/lineit/share?url=${encodeURIComponent(shareUrl(id))}`;
+// スマホではLINEアプリの送り先選びを直接開く。パソコンではブラウザ版の共有画面を開く（LINEへのログインが必要）
+export function openLineShare(id: string, title: string) {
+  const app = `https://line.me/R/share?text=${encodeURIComponent(`${title}\n${shareUrl(id)}`)}`;
+  if (Platform.OS !== 'web') return Linking.openURL(app);
+  const phone = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  if (phone) window.location.assign(app);
+  else window.open(`https://social-plugins.line.me/lineit/share?url=${encodeURIComponent(shareUrl(id))}`, '_blank', 'noopener');
+}
 
 // スマホでは共有メニューを開き、使えないときはアドレスをコピーする
 export async function shareArticle(id: string, title: string): Promise<'shared' | 'copied' | 'failed'> {
