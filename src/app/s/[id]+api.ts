@@ -1,3 +1,4 @@
+import { SITE } from '@/constants/site';
 import { getArticleDetail } from '@/server/articles';
 
 // 記事の共有用ページ。LINEやSNSには写真と見出し（OGP）を返し、人が開いたときは記事のページに移す。
@@ -5,7 +6,9 @@ import { getArticleDetail } from '@/server/articles';
 const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 export async function GET(request: Request, { id }: { id: string }) {
-  const { origin } = new URL(request.url);
+  // 公開先では request.url が版ごとのアドレス（nikonyu--xxxx.expo.app）になるので、本番のアドレスに置き換える
+  const url = new URL(request.url);
+  const origin = url.hostname.endsWith('.expo.app') ? SITE : url.origin;
   const found = await getArticleDetail(id, null, null).catch(() => null);
   if (!found) return Response.redirect(`${origin}/`, 302);
 

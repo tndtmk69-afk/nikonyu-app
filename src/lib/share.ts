@@ -1,6 +1,6 @@
 import { Platform, Share } from 'react-native';
 
-const SITE = 'https://nikonyu.expo.app';
+import { SITE } from '@/constants/site';
 
 // 記事を人に送るときのアドレス（src/app/s/[id]+api.ts）。LINEなどに写真と見出しのカードが出て、開くと記事に移る
 export function shareUrl(id: string) {
