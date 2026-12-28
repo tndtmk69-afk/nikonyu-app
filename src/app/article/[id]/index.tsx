@@ -1,6 +1,6 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CommentRow } from '@/components/nikonyu/comment';
@@ -11,6 +11,7 @@ import { BackHeader, LoadState, Page, text } from '@/components/nikonyu/ui';
 import { C, CATEGORIES, fonts, STAMPS, type StampKind } from '@/constants/nikonyu';
 import { api, useApi } from '@/lib/api';
 import type { ArticleDetailResponse, ArticleListResponse } from '@/lib/api-types';
+import { lineShareUrl, shareArticle } from '@/lib/share';
 import { markRead, useRead } from '@/state/nikonyu-store';
 
 export default function ArticleScreen() {
@@ -20,6 +21,7 @@ export default function ArticleScreen() {
   const list = useApi<ArticleListResponse>('/api/articles');
   const read = useRead();
   const [notice, setNotice] = useState<string | null>(null);
+  const [shareNotice, setShareNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (detail.data) markRead(detail.data.article.id);
@@ -59,6 +61,11 @@ export default function ArticleScreen() {
     });
   };
 
+  const share = async () => {
+    const result = await shareArticle(article.id, article.title);
+    setShareNotice(result === 'copied' ? 'リンクをコピーしました' : result === 'failed' ? 'うまく共有できませんでした。もう一度お試しください' : null);
+  };
+
   return (
     <Page bleed>
       <PhotoTitle article={article} height={500} large />
@@ -73,6 +80,23 @@ export default function ArticleScreen() {
           })}
         </View>
         {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+      </View>
+
+      <View style={styles.block}>
+        <Text style={text.h2}>だれかに教える</Text>
+        <View style={styles.shareRow}>
+          <Pressable accessibilityRole="link" onPress={() => Linking.openURL(lineShareUrl(article.id))} style={[styles.shareButton, styles.shareLine]}>
+            <Text style={styles.shareLineText}>LINEで送る</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={share} style={styles.shareButton}>
+            <Text style={styles.shareText}>ほかの方法で送る</Text>
+          </Pressable>
+        </View>
+        {shareNotice ? (
+          <Text accessibilityLiveRegion="polite" style={styles.shareNotice}>
+            {shareNotice}
+          </Text>
+        ) : null}
       </View>
 
       <View style={styles.block}>
@@ -124,6 +148,12 @@ const styles = StyleSheet.create({
   block: { paddingHorizontal: 24, paddingTop: 56, gap: 20 },
   stampRow: { flexDirection: 'row', justifyContent: 'space-between' },
   notice: { fontFamily: fonts.body, fontSize: 13, lineHeight: 20, color: C.danger },
+  shareRow: { flexDirection: 'row', gap: 12 },
+  shareButton: { flex: 1, minHeight: 52, borderRadius: 8, borderWidth: 1.5, borderColor: C.ink, alignItems: 'center', justifyContent: 'center' },
+  shareLine: { backgroundColor: C.lineGreen, borderColor: C.lineGreen },
+  shareLineText: { fontFamily: fonts.body, fontSize: 15, fontWeight: '700', color: '#FFFFFF' },
+  shareText: { fontFamily: fonts.body, fontSize: 15, fontWeight: '700', color: C.ink },
+  shareNotice: { fontFamily: fonts.body, fontSize: 14, lineHeight: 22, color: C.ink },
   commentsButton: { minHeight: 52, borderRadius: 8, backgroundColor: C.ink, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   commentsButtonText: { fontFamily: fonts.body, fontSize: 15, fontWeight: '700', color: '#FFFFFF' },
   next: { marginTop: 64, marginBottom: -32 },
