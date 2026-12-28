@@ -2,6 +2,7 @@ import type { StampKind } from '@/constants/nikonyu';
 import { ARTICLES, type Article, type AvatarKind, type SceneName } from '@/data/articles';
 import type { ApiArticle, ApiComment, ArticleDetailResponse, ArticleListResponse } from '@/lib/api-types';
 import type { ArticlePhoto } from '@/server/photos';
+import type { Story } from '@/server/story';
 import { db, HttpError, isDbConfigured, must } from '@/server/supabase';
 
 const STAMP_KINDS: StampKind[] = ['hokko', 'sugoi', 'kusu', 'jin'];
@@ -22,6 +23,7 @@ type ArticleRow = {
   scene: SceneName;
   scene_caption: string;
   photo: ArticlePhoto | null;
+  story: Story | null;
   seed_stamps: Partial<Record<StampKind, number>>;
 };
 
@@ -56,6 +58,7 @@ function toApiArticle(row: ArticleRow, counts: Map<string, number>, mine: Set<st
     scene: row.scene,
     sceneCaption: row.scene_caption,
     photo: row.photo ?? null,
+    story: row.story ?? null,
     stamps,
     myStamps: STAMP_KINDS.filter((k) => mine.has(`${row.id}:${k}`)),
     commentCount,
@@ -176,6 +179,7 @@ function sampleArticle(a: Article): ApiArticle {
     scene: a.scene,
     sceneCaption: a.sceneCaption,
     photo: null,
+    story: null,
     stamps: a.stamps,
     myStamps: [],
     commentCount: a.comments.length,

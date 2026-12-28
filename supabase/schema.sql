@@ -18,11 +18,13 @@ create table if not exists articles (
   scene         text not null,       -- 写真がないときの挿絵の名前
   scene_caption text not null,
   photo         jsonb,               -- Wikimedia Commons のイメージ写真（src/server/photos.ts の ArticlePhoto）。見つからなければ null
+  story         jsonb,               -- 章立ての記事（src/server/story.ts の Story）。「今日の5本」だけに付く
   seed_stamps   jsonb not null default '{}'::jsonb,  -- サンプル記事の初期スタンプ数
   created_at    timestamptz not null default now()
 );
--- 写真の列を追加する前に作ったデータベース向け（この行だけ実行してもよい）
+-- 写真や章立ての列を追加する前に作ったデータベース向け（この2行だけ実行してもよい）
 alter table articles add column if not exists photo jsonb;
+alter table articles add column if not exists story jsonb;
 create index if not exists articles_featured_idx on articles (featured_date desc, featured_rank);
 
 create table if not exists users (

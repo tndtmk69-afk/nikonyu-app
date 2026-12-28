@@ -3,21 +3,29 @@
 //   npm run ingest -- --limit 6 … AIに送る記事の数を減らす（無料枠の上限対策）
 //   npm run ingest -- --dry-run … 保存せずに結果だけ表示する
 //   npm run ingest -- --refresh-today … 今日の5本を、新しく取り込んだ記事を優先して選び直す
+//   npm run ingest -- --stories … 今日の5本のうち、まだ章立てになっていない記事を書き上げる
+//   npm run ingest -- --stories --ids a,b … 指定した記事を章立てで書き直す
 //   npm run ingest -- --photos-only … 記事は取り込まず、画像のない記事に画像を付ける
 //   npm run ingest -- --photos-only --redo … 画像のある記事も含めて、画像を付け直す
 //   npm run ingest -- --rewrite … 取り込み済みの記事を、元記事を読み直して書き直す（画像も付け直す）
+//   npm run ingest -- --rewrite --ids a,b … 指定した記事だけを書き直す（画像はそのまま）
 //
 // 1. RSS から新しい記事を集める（判定済みのURLは飛ばす）
-// 2. 元記事のページを読み、Gemini が掲載基準で「載せる・載せない」とカテゴリを決め、日本語の記事を書く
+// 2. 元記事のページを読み、Gemini が掲載基準で「載せる・載せない」とカテゴリを決め、日本語の記事を書く。
+//    文章が崩れていないかを調べ、崩れていたら書き直してもらう（scripts/text-quality.mts）
 // 3. 画像を付けて Supabase に保存し、今日の5本がまだなければ選ぶ。画像は次の順に試す：
 //    元記事の写真 → 記事に出てくる実在の場所・生きものの写真（Wikimedia Commons）→ AIで作った画像
 //    → 雰囲気の合う Commons の写真 → 挿絵
+// 4. 今日の5本を、上位のAIで章立ての記事に書き上げる（scripts/story.mts）
 import { createClient } from '@supabase/supabase-js';
 import { XMLParser } from 'fast-xml-parser';
 
-import { GEMINI_MODELS, generateJson } from '../src/server/gemini.ts';
+import { GEMINI_MODELS, generateJson, tokenUsage } from '../src/server/gemini.ts';
 import { generateImage, IMAGE_PROMPT_RULE, isAiImageConfigured } from '../src/server/ai-image.ts';
 import { findPhotoCandidates, PHOTO_QUERY_RULE, type ArticlePhoto } from '../src/server/photos.ts';
+import { findFocus } from './photo-focus.mts';
+import { writeStory } from './story.mts';
+import { brokenReason, normalizeRegion, proofread, type ArticleText } from './text-quality.mts';
 
 // 各情報源の新しい記事から交互に判定する。同じ記事が複数のRSSにあっても、URLで重複を除く
 const FEEDS = [
@@ -134,6 +142,9 @@ const REFRESH_TODAY = args.includes('--refresh-today');
 const PHOTOS_ONLY = args.includes('--photos-only');
 const REDO_PHOTOS = args.includes('--redo');
 const REWRITE = args.includes('--rewrite');
+const STORIES = args.includes('--stories');
+const idsIndex = args.indexOf('--ids');
+const IDS = idsIndex >= 0 ? args[idsIndex + 1].split(',') : null;
 const limitIndex = args.indexOf('--limit');
 const LIMIT = limitIndex >= 0 ? Number(args[limitIndex + 1]) : 15;
 const WAIT_MS = 5000; // 無料枠の「1分あたりの回数」を超えないように、1件ごとに少し待つ
@@ -192,7 +203,7 @@ async function fetchArticlePage(pageUrl: string): Promise<{ text: string; image:
     if (!res.ok) return { text: '', image: null };
     const html = await res.text();
     const description = meta(html, 'og:description') ?? '';
-    const paragraphs = [...html.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)].map((m) => stripHtml(m[1])).filter((p) => p.length > 40);
+    const paragraphs = [...html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)].map((m) => stripHtml(m[1])).filter((p) => p.length > 40);
     const image = meta(html, 'og:image') ?? meta(html, 'twitter:image') ?? null;
     return { text: stripHtml([description, ...paragraphs].join(' ')).slice(0, 12000), image: image?.replace(/&amp;/g, '&') ?? null };
   } catch {
@@ -207,10 +218,29 @@ function articleId(c: Candidate) {
 }
 
 // 本文の字数の目安。英語の元記事の4分の1の字数を、300〜1000字の範囲で（翻訳にならない分量）
-const targetLength = (sourceText: string) => Math.min(1000, Math.max(300, Math.round(sourceText.length / 4 / 50) * 50));
+// 元の文章がとても短いとき（RSSの紹介文だけなど）に長く書かせると、元記事にない話を足してしまうので、短くする
+const targetLength = (sourceText: string) =>
+  sourceText.length < 800 ? 120 : Math.min(1000, Math.max(300, Math.round(sourceText.length / 4 / 50) * 50));
 
 // 1分で500字読める目安
 const readingMinutes = (body: string[]) => Math.max(1, Math.round(body.join('').length / 500));
+
+// 記事を書いてもらい、文章が崩れていないかを確かめる。崩れていたら書き直してもらい、3回とも崩れていたら諦める
+async function writeArticle(system: string, input: string): Promise<Judged> {
+  let problem = '';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await wait();
+    const judged = await generateJson<Judged>({ model: GEMINI_MODELS.smart, system, input, schema: SCHEMA, maxOutputTokens: 4096 });
+    if (!judged.accept || !judged.title || !judged.lead || judged.summary?.length !== 3 || !judged.body?.length) return judged;
+    judged.region = normalizeRegion(judged.region || '海外');
+    const text = judged as ArticleText;
+    const found = brokenReason(text) ?? (await proofread([text])).get(0);
+    if (!found) return judged;
+    problem = found;
+    console.log(`   文章が崩れていたので書き直してもらいます：${problem}`);
+  }
+  throw new Error(`文章が3回とも崩れていました（${problem}）`);
+}
 
 // ---- 画像 ----
 
@@ -379,14 +409,21 @@ async function addMissingPhotos() {
   console.log(DRY_RUN ? '\n（--dry-run のため保存していません）' : `\n画像を付けた記事：${added}件`);
 }
 
+let rss: Map<string, string> | null = null;
+
+async function rssText(url: string) {
+  if (!rss) {
+    const feeds = await Promise.all(FEEDS.map((f) => fetchFeed(f).catch(() => [])));
+    rss = new Map(feeds.flat().map((c) => [c.url, `${c.title}\n${c.text}`]));
+  }
+  return rss.get(url) ?? '';
+}
+
 // 取り込み済みの記事を、元記事を読み直して書き直す（カテゴリ、今日の5本、スタンプ、ひとことはそのまま）
 async function rewriteArticles() {
-  const { data, error } = await db
-    .from('articles')
-    .select('id, title, lead, region, body, source_name, source_url')
-    .not('source_url', 'is', null)
-    .order('created_at', { ascending: false })
-    .limit(LIMIT);
+  let query = db.from('articles').select('id, title, lead, region, body, source_name, source_url').not('source_url', 'is', null);
+  if (IDS) query = query.in('id', IDS);
+  const { data, error } = await query.order('created_at', { ascending: false }).limit(IDS ? IDS.length : LIMIT);
   if (error) fail(`記事を読めませんでした: ${error.message}`);
   console.log(`書き直す記事：${data.length}件\n`);
   let done = 0;
@@ -394,36 +431,37 @@ async function rewriteArticles() {
     if (i > 0) await wait();
     console.log(`・${a.title}`);
     const page = await fetchArticlePage(a.source_url!);
-    if (page.text.length < 200) {
+    // ページの自動での読み取りを止めているサイト（UPI など）は、RSSで配信している文章を使う
+    if (page.text.length < 200) page.text = (await rssText(a.source_url!)) || page.text;
+    if (page.text.length < 80) {
       console.log('   元記事を読み取れなかったので飛ばします');
       continue;
     }
     let written: Judged;
     try {
-      written = await generateJson<Judged>({
-        model: GEMINI_MODELS.smart,
-        system: `${SYSTEM}\n\nこの記事は掲載が決まっています。accept は true にして、日本語の記事を書いてください。`,
-        input: `情報源：${a.source_name}\n本文の目安：約${targetLength(page.text)}字\n本文：${page.text}`,
-        schema: SCHEMA,
-        maxOutputTokens: 4096,
-      });
+      written = await writeArticle(
+        `${SYSTEM}\n\nこの記事は掲載が決まっています。accept は true にして、日本語の記事を書いてください。`,
+        `情報源：${a.source_name}\n本文の目安：約${targetLength(page.text)}字\n本文：${page.text}`
+      );
     } catch (e) {
       console.warn(`   AIが書き直せませんでした：${(e as Error).message}`);
       continue;
     }
-    if (!written.title || !written.lead || written.summary?.length !== 3 || !written.body?.length) {
+    if (!written.accept || !written.title || !written.lead || written.summary?.length !== 3 || !written.body?.length) {
       console.log('   項目がそろわなかったので飛ばします');
       continue;
     }
     console.log(`   → ${written.title}（${written.body.join('').length}字）`);
-    const photo = await chooseImage(written, {
-      id: a.id,
-      title: written.title,
-      lead: written.lead,
-      sourceUrl: a.source_url,
-      sourceName: a.source_name,
-      pageImage: page.image,
-    });
+    const photo = IDS
+      ? undefined // 画像はそのまま
+      : await chooseImage(written, {
+          id: a.id,
+          title: written.title,
+          lead: written.lead,
+          sourceUrl: a.source_url,
+          sourceName: a.source_name,
+          pageImage: page.image,
+        });
     if (DRY_RUN) continue;
     const { error: updateError } = await db
       .from('articles')
@@ -443,6 +481,68 @@ async function rewriteArticles() {
   console.log(DRY_RUN ? '\n（--dry-run のため保存していません）' : `\n書き直した記事：${done}件`);
 }
 
+// ---- 今日の5本の書き上げ ----
+
+// 今日の5本の写真を大きく見せるとき、主役が切れないように、中心にする位置を決める
+async function focusPhotos() {
+  let query = db.from('articles').select('id, title, photo').not('photo', 'is', null);
+  query = IDS ? query.in('id', IDS) : query.eq('featured_date', todayJst());
+  const { data } = await query;
+  for (const a of data ?? []) {
+    const photo = a.photo as ArticlePhoto;
+    if (photo.focus !== undefined) continue;
+    try {
+      const focus = await findFocus(photo.src, a.title);
+      if (!DRY_RUN) await db.from('articles').update({ photo: { ...photo, focus } }).eq('id', a.id);
+      console.log(`・写真の中心：${focus}（${a.title}）`);
+    } catch (e) {
+      console.warn(`△ 写真の中心を決められませんでした（${a.title}）：${(e as Error).message}`);
+    }
+  }
+}
+
+// 書けた記事から順に差し替わり、書けなかった記事は、これまでの形のまま残る
+async function writeStories() {
+  let query = db.from('articles').select('id, title, source_name, source_url').not('source_url', 'is', null);
+  query = IDS ? query.in('id', IDS) : query.eq('featured_date', todayJst()).is('story', null);
+  const { data, error } = await query;
+  if (error) {
+    console.warn(`△ 章立ての記事は書きません：${error.message}（supabase/schema.sql の story 列を追加しましたか？）`);
+    return;
+  }
+  console.log(`\n章立てで書き上げる記事：${data.length}件`);
+  let done = 0;
+  // 無料枠は1分あたりの回数が少ないので、1本ずつ順番に書く
+  for (const a of data) {
+    console.log(`・${a.title}`);
+    try {
+      const page = await fetchArticlePage(a.source_url);
+      if (page.text.length < 900) {
+        console.log('   元の文章が短いので、これまでの形のままにします');
+        continue;
+      }
+      const { body, ...written } = await writeStory(page.text, a.source_name);
+      if (DRY_RUN) {
+        console.log(JSON.stringify(written, null, 1));
+        continue;
+      }
+      const { error: updateError } = await db.from('articles').update({ ...written, body, minutes: readingMinutes(body) }).eq('id', a.id);
+      if (updateError) throw new Error(updateError.message);
+      console.log(`   → ${written.title}`);
+      done++;
+    } catch (e) {
+      console.warn(`   書き上げられませんでした：${(e as Error).message}`);
+    }
+  }
+  console.log(`書き上げた記事：${done}件`);
+}
+
+function printTokens() {
+  for (const [model, t] of Object.entries(tokenUsage)) {
+    console.log(`トークン（${model}）：${t.calls}回、入力 ${t.input.toLocaleString()}、出力 ${t.output.toLocaleString()}、考える分 ${t.thought.toLocaleString()}`);
+  }
+}
+
 function todayJst() {
   return new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
@@ -450,6 +550,7 @@ function todayJst() {
 async function main() {
   if (PHOTOS_ONLY) return addMissingPhotos();
   if (REWRITE) return rewriteArticles();
+  if (STORIES) return focusPhotos().then(writeStories);
 
   // 1. 集める
   const all: Candidate[] = [];
@@ -503,13 +604,10 @@ async function main() {
     }
     let judged: Judged;
     try {
-      judged = await generateJson<Judged>({
-        model: GEMINI_MODELS.smart,
-        system: SYSTEM,
-        input: `情報源：${c.feed}\n見出し：${c.title}\n本文の目安：約${targetLength(c.text)}字\n本文：${c.text}`,
-        schema: SCHEMA,
-        maxOutputTokens: 4096,
-      });
+      judged = await writeArticle(
+        SYSTEM,
+        `情報源：${c.feed}\n見出し：${c.title}\n本文の目安：約${targetLength(c.text)}字\n本文：${c.text}`
+      );
     } catch (e) {
       console.warn(`△ [${c.feed}] ${c.title}\n   AIの判定に失敗しました：${(e as Error).message}`);
       continue;
@@ -576,24 +674,28 @@ async function main() {
   const { count } = await db.from('articles').select('id', { count: 'exact', head: true }).eq('featured_date', today);
   if ((count ?? 0) > 0) {
     console.log(`\n今日（${today}）の5本はもう選ばれています。新しい記事は次回以降の候補になります。`);
-    return;
+    await focusPhotos();
+    return writeStories();
   }
-  const { data: pool } = await db
+  const { data: stock } = await db
     .from('articles')
-    .select('id, category')
+    .select('id, category, region, title, lead, summary, body')
     .is('featured_date', null)
     .order('created_at', { ascending: false })
     .limit(30);
+  const pool = (stock ?? []).filter((a) => !brokenReason({ ...a, region: normalizeRegion(a.region) })); // 念のため、崩れた記事は選ばない
   // カテゴリがばらけるように、まず各カテゴリから1本ずつ、足りなければ新しい順に足す
   const picks: string[] = [];
   const used = new Set<string>();
-  for (const a of pool ?? []) if (!used.has(a.category) && picks.length < 5) (picks.push(a.id), used.add(a.category));
-  for (const a of pool ?? []) if (!picks.includes(a.id) && picks.length < 5) picks.push(a.id);
+  for (const a of pool) if (!used.has(a.category) && picks.length < 5) (picks.push(a.id), used.add(a.category));
+  for (const a of pool) if (!picks.includes(a.id) && picks.length < 5) picks.push(a.id);
   for (const [rank, id] of picks.entries()) {
     await db.from('articles').update({ featured_date: today, featured_rank: rank + 1 }).eq('id', id);
   }
   console.log(`\n今回載せた記事：${accepted.length}件`);
   console.log(`今日（${today}）の5本：${picks.length}本を選びました`);
+  await focusPhotos();
+  await writeStories();
 }
 
-main().catch((e) => fail((e as Error).message));
+main().then(printTokens).catch((e) => fail((e as Error).message));

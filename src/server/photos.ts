@@ -13,6 +13,7 @@ export type ArticlePhoto = {
   licenseUrl: string | null;
   pageUrl: string; // 写真の説明ページ
   ai?: boolean; // AIで作った画像（src/server/ai-image.ts）。画面で「AI生成イメージ」と表示する
+  focus?: number; // 主役がいる横の位置（0が左端、100が右端）。縦長に切り抜くときの中心にする（scripts/photo-focus.mts）
   source?: boolean; // 元記事の写真（ページの og:image）。画面で媒体名と元記事へのリンクを表記する
 };
 

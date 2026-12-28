@@ -3,11 +3,12 @@ import { Platform } from 'react-native';
 export const C = {
   ink: '#2A2730',
   sub: '#6B6670',
-  bg: '#FFFDF9',
+  bg: '#FFFFFF',
   page: '#F3EEE4',
   card: '#FFFFFF',
   soft: '#F7F4EE',
   line: '#F0EADF',
+  rule: '#DDD6CB',
   sun: '#FFC83D',
   sunDeep: '#FFB21E',
   sunTint: '#FFF3D1',

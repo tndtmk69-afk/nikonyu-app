@@ -50,6 +50,7 @@
     "start:system-ca": "node --use-system-ca node_modules/expo/bin/cli start",
     "tunnel:system-ca": "node --use-system-ca node_modules/expo/bin/cli start --tunnel",
     "seed": "node --use-system-ca --env-file-if-exists=.env.local scripts/seed.mts",
+    "serve:built": "node --use-system-ca node_modules/expo/bin/cli serve --port 8082",
     "ingest": "node --use-system-ca --env-file-if-exists=.env.local scripts/ingest.mts",
     "lint": "expo lint"
   },

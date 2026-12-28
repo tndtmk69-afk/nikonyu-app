@@ -1,6 +1,7 @@
 import type { CategoryId, StampKind } from '@/constants/nikonyu';
 import type { AvatarKind, SceneName } from '@/data/articles';
 import type { ArticlePhoto } from '@/server/photos';
+import type { Story } from '@/server/story';
 
 // アプリとサーバー（src/app/api）の間でやり取りするデータの形
 
@@ -19,6 +20,7 @@ export type ApiArticle = {
   scene: SceneName;
   sceneCaption: string;
   photo: ArticlePhoto | null;
+  story: Story | null;
   stamps: Record<StampKind, number>;
   myStamps: StampKind[];
   commentCount: number;

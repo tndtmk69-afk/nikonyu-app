@@ -11,10 +11,11 @@ import type { SceneName } from '@/data/articles';
 import type { ArticlePhoto } from '@/server/photos';
 
 // Webでもスマホの幅（最大480px）に収めて表示する画面の枠
-export function Page({ children, footer }: PropsWithChildren<{ footer?: ReactNode }>) {
+// bleed：写真を画面のいちばん上まで広げるページ
+export function Page({ children, footer, bleed }: PropsWithChildren<{ footer?: ReactNode; bleed?: boolean }>) {
   return (
     <View style={styles.outer}>
-      <SafeAreaView style={styles.column} edges={['top', 'bottom']}>
+      <SafeAreaView style={styles.column} edges={bleed ? ['bottom'] : ['top', 'bottom']}>
         <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           {children}
         </ScrollView>
@@ -52,18 +53,36 @@ export function CategoryChip({ id, large }: { id: CategoryId; large?: boolean })
 
 type ImageArticle = { scene: SceneName; photo?: ArticlePhoto | null };
 
+// 写真を切り抜くとき、主役がいる横の位置（photo.focus）が真ん中に来るようにする。
+// 元の写真は横長（だいたい 1.6:1）、画面の幅は 390 とみなして計算する
+function cropPosition(focus: number | undefined, width: number, height: number) {
+  const shown = width / height / 1.6; // 写真の幅のうち、見える割合
+  if (focus === undefined || shown >= 1) return undefined;
+  const left = (focus / 100 - shown / 2) / (1 - shown);
+  return { left: `${Math.round(Math.min(1, Math.max(0, left)) * 100)}%`, top: '50%' } as const;
+}
+
 // 記事のイメージ写真。写真が見つかっていない記事は挿絵で代用する
-export function ArticleImage({ article, width, height }: { article: ImageArticle; width: number | '100%'; height: number }) {
+export function ArticleImage({ article, width, height, badge }: { article: ImageArticle; width: number | '100%'; height: number; badge?: 'top' }) {
   const { photo } = article;
   if (!photo) return <Scene name={article.scene} width={width} height={height} />;
-  const image = <Image source={{ uri: photo.src }} accessibilityLabel={photo.alt} style={{ width, height }} contentFit="cover" transition={200} />;
+  const image = (
+    <Image
+      source={{ uri: photo.src }}
+      accessibilityLabel={photo.alt}
+      style={{ width, height }}
+      contentFit="cover"
+      contentPosition={cropPosition(photo.focus, typeof width === 'number' ? width : 390, height)}
+      transition={200}
+    />
+  );
   if (!photo.ai) return image;
   // AIで作った画像は、本物の写真と誤解されないよう、画像の上に必ず印を付ける（小さい画像では「AI」だけ）
   const small = typeof width === 'number' && width < 120;
   return (
     <View style={{ width, height }}>
       {image}
-      <Text style={[styles.aiBadge, small && styles.aiBadgeSmall]}>{small ? 'AI' : 'AI生成イメージ'}</Text>
+      <Text style={[styles.aiBadge, small && styles.aiBadgeSmall, badge === 'top' && styles.aiBadgeTop]}>{small ? 'AI' : 'AI生成イメージ'}</Text>
     </View>
   );
 }
@@ -97,8 +116,8 @@ export function Card({ children, style }: PropsWithChildren<{ style?: StyleProp<
 }
 
 export const text = StyleSheet.create({
-  h1: { fontFamily: fonts.rounded, fontWeight: '800', fontSize: 24, lineHeight: 34, color: C.ink },
-  h2: { fontFamily: fonts.rounded, fontWeight: '800', fontSize: 17, color: C.ink },
+  h1: { fontFamily: fonts.body, fontWeight: '900', fontSize: 24, lineHeight: 34, color: C.ink },
+  h2: { fontFamily: fonts.body, fontWeight: '900', fontSize: 20, lineHeight: 30, color: C.ink },
   body: { fontFamily: fonts.body, fontSize: 15, lineHeight: 28, color: C.ink },
   bold: { fontFamily: fonts.body, fontSize: 14, fontWeight: '700', lineHeight: 21, color: C.ink },
   small: { fontFamily: fonts.body, fontSize: 12, color: C.sub },
@@ -118,6 +137,7 @@ const styles = StyleSheet.create({
   chipText: { fontFamily: fonts.body, fontSize: 11, fontWeight: '700' },
   chipTextLarge: { fontSize: 12 },
   aiBadge: { position: 'absolute', right: 8, bottom: 8, fontFamily: fonts.body, fontSize: 11, fontWeight: '700', color: '#FFFFFF', backgroundColor: 'rgba(0,0,0,0.55)', paddingVertical: 3, paddingHorizontal: 8, borderRadius: 999, overflow: 'hidden' },
+  aiBadgeTop: { top: 24, bottom: 'auto', right: 16 },
   aiBadgeSmall: { right: 4, bottom: 4, fontSize: 9, paddingVertical: 1, paddingHorizontal: 5 },
   loadState: { alignItems: 'center', gap: 10, paddingTop: 72, paddingHorizontal: 32 },
   loadText: { textAlign: 'center' },
