@@ -23,8 +23,9 @@ concurrency:
 jobs:
   ingest:
     runs-on: ubuntu-latest
-    # 今日の5本を書き上げる上位のAIは、無料枠だと混雑で待たされることがある
-    timeout-minutes: 50
+    # 今日の5本と過去の記事を書き上げる上位のAIは、無料枠だと混雑で待たされることがある
+    # （過去の記事は、始めてから75分たつと新しいものを始めない）
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v5
 

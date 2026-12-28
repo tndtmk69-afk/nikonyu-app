@@ -31,7 +31,7 @@ function gemini() {
 }
 
 // 混雑（503）、無料枠の上限（429）、使えないモデル（404）で断られたか、時間切れになったエラーか
-const isBusy = (e: unknown) =>
+export const isBusy = (e: unknown) =>
   /^(404|429|503)\b|timed? ?out|abort/i.test((e as Error).message ?? '') || [404, 429, 503].includes((e as { status?: number }).status ?? 0);
 
 // 執筆用のモデルに、良いものから順に頼む。どれも混んでいたら1分待ち、全部で5巡まで試す

@@ -5,6 +5,7 @@
 //   npm run ingest -- --refresh-today … 今日の5本を、新しく取り込んだ記事を優先して選び直す
 //   npm run ingest -- --stories … 今日の5本のうち、まだ章立てになっていない記事を書き上げる
 //   npm run ingest -- --stories --ids a,b … 指定した記事を章立てで書き直す
+//   npm run ingest -- --past … 一覧に出ている過去の記事のうち、まだ章立てになっていないものを書き上げる
 //   npm run ingest -- --photos-only … 記事は取り込まず、画像のない記事に画像を付ける
 //   npm run ingest -- --photos-only --redo … 画像のある記事も含めて、画像を付け直す
 //   npm run ingest -- --rewrite … 取り込み済みの記事を、元記事を読み直して書き直す（画像も付け直す）
@@ -16,11 +17,12 @@
 // 3. 画像を付けて Supabase に保存し、今日の5本がまだなければ選ぶ。画像は次の順に試す：
 //    元記事の写真 → 記事に出てくる実在の場所・生きものの写真（Wikimedia Commons）→ AIで作った画像
 //    → 雰囲気の合う Commons の写真 → 挿絵
-// 4. 今日の5本を、上位のAIで章立ての記事に書き上げる（scripts/story.mts）
+// 4. 今日の5本を、上位のAIで章立ての記事に書き上げる（scripts/story.mts）。
+//    無料枠が残っていれば、一覧に出ている過去の記事も書き上げる
 import { createClient } from '@supabase/supabase-js';
 import { XMLParser } from 'fast-xml-parser';
 
-import { GEMINI_MODELS, generateJson, tokenUsage } from '../src/server/gemini.ts';
+import { GEMINI_MODELS, generateJson, isBusy, tokenUsage } from '../src/server/gemini.ts';
 import { generateImage, IMAGE_PROMPT_RULE, isAiImageConfigured } from '../src/server/ai-image.ts';
 import { findPhotoCandidates, PHOTO_QUERY_RULE, type ArticlePhoto } from '../src/server/photos.ts';
 import { findFocus } from './photo-focus.mts';
@@ -143,6 +145,8 @@ const PHOTOS_ONLY = args.includes('--photos-only');
 const REDO_PHOTOS = args.includes('--redo');
 const REWRITE = args.includes('--rewrite');
 const STORIES = args.includes('--stories');
+const PAST = args.includes('--past');
+const STARTED = Date.now();
 const idsIndex = args.indexOf('--ids');
 const IDS = idsIndex >= 0 ? args[idsIndex + 1].split(',') : null;
 const limitIndex = args.indexOf('--limit');
@@ -483,38 +487,33 @@ async function rewriteArticles() {
 
 // ---- 今日の5本の書き上げ ----
 
-// 今日の5本の写真を大きく見せるとき、主役が切れないように、中心にする位置を決める
-async function focusPhotos() {
-  let query = db.from('articles').select('id, title, photo').not('photo', 'is', null);
-  query = IDS ? query.in('id', IDS) : query.eq('featured_date', todayJst());
-  const { data } = await query;
-  for (const a of data ?? []) {
-    const photo = a.photo as ArticlePhoto;
-    if (photo.focus !== undefined) continue;
-    try {
-      const focus = await findFocus(photo.src, a.title);
-      if (!DRY_RUN) await db.from('articles').update({ photo: { ...photo, focus } }).eq('id', a.id);
-      console.log(`・写真の中心：${focus}（${a.title}）`);
-    } catch (e) {
-      console.warn(`△ 写真の中心を決められませんでした（${a.title}）：${(e as Error).message}`);
-    }
+// 写真を大きく見せるとき、主役が切れないように、中心にする位置を決める
+async function focusPhoto(a: { id: string; title: string; photo: ArticlePhoto | null }) {
+  if (!a.photo || a.photo.focus !== undefined) return;
+  try {
+    const focus = await findFocus(a.photo.src, a.title);
+    if (!DRY_RUN) await db.from('articles').update({ photo: { ...a.photo, focus } }).eq('id', a.id);
+    console.log(`   写真の中心：${focus}`);
+  } catch (e) {
+    console.warn(`   写真の中心を決められませんでした：${(e as Error).message}`);
   }
 }
 
-// 書けた記事から順に差し替わり、書けなかった記事は、これまでの形のまま残る
-async function writeStories() {
-  let query = db.from('articles').select('id, title, source_name, source_url').not('source_url', 'is', null);
-  query = IDS ? query.in('id', IDS) : query.eq('featured_date', todayJst()).is('story', null);
-  const { data, error } = await query;
-  if (error) {
-    console.warn(`△ 章立ての記事は書きません：${error.message}（supabase/schema.sql の story 列を追加しましたか？）`);
-    return;
-  }
-  console.log(`\n章立てで書き上げる記事：${data.length}件`);
+type StoryTarget = { id: string; title: string; source_name: string; source_url: string | null; photo: ArticlePhoto | null; story: unknown };
+const STORY_COLUMNS = 'id, title, source_name, source_url, photo, story';
+
+// 章立ての記事に書き上げる。書けなかった記事は、これまでの形のまま残る。
+// 無料枠は1分あたりの回数が少ないので、1本ずつ順番に書く。until を過ぎたら新しい記事を始めない
+async function writeStories(articles: StoryTarget[], until = Infinity) {
   let done = 0;
-  // 無料枠は1分あたりの回数が少ないので、1本ずつ順番に書く
-  for (const a of data) {
+  for (const a of articles) {
+    if (Date.now() > until) {
+      console.log('時間がかかっているので、残りは次回に回します');
+      break;
+    }
     console.log(`・${a.title}`);
+    await focusPhoto(a);
+    if (!a.source_url || (a.story && !IDS)) continue;
     try {
       const page = await fetchArticlePage(a.source_url);
       if (page.text.length < 900) {
@@ -526,15 +525,45 @@ async function writeStories() {
         console.log(JSON.stringify(written, null, 1));
         continue;
       }
-      const { error: updateError } = await db.from('articles').update({ ...written, body, minutes: readingMinutes(body) }).eq('id', a.id);
-      if (updateError) throw new Error(updateError.message);
+      const { error } = await db.from('articles').update({ ...written, body, minutes: readingMinutes(body) }).eq('id', a.id);
+      if (error) throw new Error(error.message);
       console.log(`   → ${written.title}`);
       done++;
     } catch (e) {
       console.warn(`   書き上げられませんでした：${(e as Error).message}`);
+      // 何度も待って頼み直しても断られたので、無料枠の1日の上限か、ひどい混雑。続けても無駄なので止める
+      if (isBusy(e)) {
+        console.warn('無料枠の上限か混雑のため、残りは次回に回します');
+        break;
+      }
     }
   }
   console.log(`書き上げた記事：${done}件`);
+}
+
+async function writeTodayStories() {
+  let query = db.from('articles').select(STORY_COLUMNS);
+  query = IDS ? query.in('id', IDS) : query.eq('featured_date', todayJst()).order('featured_rank');
+  const { data, error } = await query;
+  if (error) return console.warn(`△ 章立ての記事は書きません：${error.message}（supabase/schema.sql の story 列を追加しましたか？）`);
+  console.log(`\n章立てで書き上げる記事：${data.length}件`);
+  await writeStories(data as StoryTarget[]);
+}
+
+// サイトの一覧に出ている過去の記事（src/server/articles.ts の listArticles と同じ40件）のうち、
+// まだ章立てになっていないものを新しい順に書き上げる。今日の5本のあとに、残った無料枠で進める
+async function writePastStories() {
+  const { data, error } = await db
+    .from('articles')
+    .select(STORY_COLUMNS)
+    .not('featured_date', 'is', null)
+    .order('featured_date', { ascending: false })
+    .order('featured_rank', { ascending: true })
+    .limit(40);
+  if (error) return console.warn(`△ 過去の記事は書きません：${error.message}`);
+  const past = (data as StoryTarget[]).filter((a) => !a.story).slice(0, limitIndex >= 0 && PAST ? LIMIT : 40);
+  console.log(`\nまだ章立てになっていない過去の記事：${past.length}件`);
+  await writeStories(past, STARTED + 75 * 60_000);
 }
 
 function printTokens() {
@@ -550,7 +579,8 @@ function todayJst() {
 async function main() {
   if (PHOTOS_ONLY) return addMissingPhotos();
   if (REWRITE) return rewriteArticles();
-  if (STORIES) return focusPhotos().then(writeStories);
+  if (STORIES) return writeTodayStories();
+  if (PAST) return writePastStories();
 
   // 1. 集める
   const all: Candidate[] = [];
@@ -674,8 +704,8 @@ async function main() {
   const { count } = await db.from('articles').select('id', { count: 'exact', head: true }).eq('featured_date', today);
   if ((count ?? 0) > 0) {
     console.log(`\n今日（${today}）の5本はもう選ばれています。新しい記事は次回以降の候補になります。`);
-    await focusPhotos();
-    return writeStories();
+    await writeTodayStories();
+    return writePastStories();
   }
   const { data: stock } = await db
     .from('articles')
@@ -694,8 +724,8 @@ async function main() {
   }
   console.log(`\n今回載せた記事：${accepted.length}件`);
   console.log(`今日（${today}）の5本：${picks.length}本を選びました`);
-  await focusPhotos();
-  await writeStories();
+  await writeTodayStories();
+  await writePastStories();
 }
 
 main().then(printTokens).catch((e) => fail((e as Error).message));
