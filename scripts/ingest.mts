@@ -6,6 +6,7 @@
 //   npm run ingest -- --stories … 今日の5本のうち、まだ章立てになっていない記事を書き上げる
 //   npm run ingest -- --stories --ids a,b … 指定した記事を章立てで書き直す
 //   npm run ingest -- --past … 一覧に出ている過去の記事のうち、まだ章立てになっていないものを書き上げる
+//   npm run ingest -- --preview-picks … いま今日の5本を選ぶとどうなるかを表示する（保存しない）
 //   npm run ingest -- --photos-only … 記事は取り込まず、画像のない記事に画像を付ける
 //   npm run ingest -- --photos-only --redo … 画像のある記事も含めて、画像を付け直す
 //   npm run ingest -- --rewrite … 取り込み済みの記事を、元記事を読み直して書き直す（画像も付け直す）
@@ -22,7 +23,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { XMLParser } from 'fast-xml-parser';
 
-import { GEMINI_MODELS, generateJson, isBusy, tokenUsage } from '../src/server/gemini.ts';
+import { GEMINI_MODELS, generateJson, generateWithWriter, isBusy, tokenUsage } from '../src/server/gemini.ts';
 import { generateImage, IMAGE_PROMPT_RULE, isAiImageConfigured } from '../src/server/ai-image.ts';
 import { findPhotoCandidates, PHOTO_QUERY_RULE, type ArticlePhoto } from '../src/server/photos.ts';
 import { findFocus } from './photo-focus.mts';
@@ -30,17 +31,18 @@ import { writeStory } from './story.mts';
 import { brokenReason, normalizeRegion, proofread, type ArticleText } from './text-quality.mts';
 
 // 各情報源の新しい記事から交互に判定する。同じ記事が複数のRSSにあっても、URLで重複を除く
-const FEEDS = [
+const FEEDS: { name: string; url: string; backup?: boolean }[] = [
   { name: 'Good News Network', url: 'https://www.goodnewsnetwork.org/feed/' },
   { name: 'SoraNews24', url: 'https://soranews24.com/feed/' }, // にっぽん・くすっ
   { name: 'Positive News', url: 'https://www.positive.news/feed/' },
-  { name: 'UPI Odd News', url: 'https://rss.upi.com/news/odd_news.rss' }, // くすっ・もふもふ（事故なども混ざるのでAIが外す）
   { name: 'Good News Network', url: 'https://www.goodnewsnetwork.org/category/news/animals/feed/' }, // もふもふ
   { name: 'Good News Network', url: 'https://www.goodnewsnetwork.org/category/news/laughs/feed/' }, // くすっ
   { name: 'Sunny Skyz', url: 'https://www.sunnyskyz.com/rss_tebow.php' }, // ほっこり・もふもふ
   { name: 'Upworthy', url: 'https://www.upworthy.com/rss' }, // ほっこり
   { name: 'Good Good Good', url: 'https://www.goodgoodgood.co/articles/rss.xml' }, // すごい・ほっこり
   { name: 'Reasons to be Cheerful', url: 'https://reasonstobecheerful.world/feed/' }, // すごい
+  // くすっ・もふもふ。ページの自動での読み取りを止めていて、RSSの短い紹介文しか使えないので、ほかの記事が足りない日だけ使う
+  { name: 'UPI Odd News', url: 'https://rss.upi.com/news/odd_news.rss', backup: true },
 ];
 
 // ニュースではない決まった連載やまとめ記事は、AIに送る前に見出しで外す
@@ -499,6 +501,9 @@ async function focusPhoto(a: { id: string; title: string; photo: ArticlePhoto | 
   }
 }
 
+// 元記事の文章がこれより短いと、章立ての記事にするには情報が足りない
+const READABLE = 900;
+
 type StoryTarget = { id: string; title: string; source_name: string; source_url: string | null; photo: ArticlePhoto | null; story: unknown };
 const STORY_COLUMNS = 'id, title, source_name, source_url, photo, story';
 
@@ -516,7 +521,7 @@ async function writeStories(articles: StoryTarget[], until = Infinity) {
     if (!a.source_url || (a.story && !IDS)) continue;
     try {
       const page = await fetchArticlePage(a.source_url);
-      if (page.text.length < 900) {
+      if (page.text.length < READABLE) {
         console.log('   元の文章が短いので、これまでの形のままにします');
         continue;
       }
@@ -539,6 +544,71 @@ async function writeStories(articles: StoryTarget[], until = Infinity) {
     }
   }
   console.log(`書き上げた記事：${done}件`);
+}
+
+const EDITOR_SYSTEM = `日本語のニュースアプリ「にこにゅー」の編集長です。世界のいいニュースから、今朝届ける5本を選びます。
+読者は、ニュースに疲れた20〜30代や主婦です。「読み終わって、だれかに話したくなる」「朝から気分が上向く」ものを選んでください。
+
+picks：今朝の5本の番号を、読んでほしい順に並べる。
+- 人や動物の具体的な出来事、意外な発見、思いがけない親切など、物語のあるものを優先する。
+- 1本目は、いちばん多くの人の心をつかむ記事にする。
+- カテゴリや国がかたよらないようにする（同じカテゴリは2本まで）。似た話を並べない。
+
+avoid：今朝は選ばないほうがよい記事の番号を、すべて挙げる。
+- 新商品、限定メニュー、グッズ、コラボ、店や施設の開店、キャンペーンなど、宣伝になる記事。
+- 今日の日付から見て季節外れの記事（過ぎた行事の話など）。
+- 暮らしのコツ、人間関係の助言、豆知識のまとめなど、出来事のない記事。
+- 読んで気分が重くなる、または意見が割れる話題の記事。`;
+
+// 候補の見出しを読んで、編集長役のAIに選んでもらう。選べなかったときは空を返し、決まったルールだけで選ぶ
+async function askEditor(articles: { category: string; region: string; title: string; lead: string }[]) {
+  try {
+    const list = { type: 'array', items: { type: 'integer' } };
+    const { result, model } = await generateWithWriter<{ picks: number[]; avoid: number[] }>({
+      system: EDITOR_SYSTEM,
+      input: `今日の日付：${todayJst()}\n\n候補：\n${articles.map((a, i) => `${i}. [${a.category}・${a.region}] ${a.title}／${a.lead}`).join('\n')}`,
+      schema: {
+        type: 'object',
+        properties: { picks: { ...list, minItems: 5, maxItems: 8 }, avoid: { ...list, maxItems: articles.length } },
+        required: ['picks', 'avoid'],
+      },
+      maxOutputTokens: 4000,
+    });
+    console.log(`編集長のAI：${model}（見送り ${result.avoid.length}件）`);
+    return result;
+  } catch (e) {
+    console.warn(`△ AIに選んでもらえなかったので、新しい順に選びます：${(e as Error).message}`);
+    return { picks: [], avoid: [] };
+  }
+}
+
+// 今日の5本を選ぶ。元記事をきちんと読めて、章立ての記事にできるものから、AIに選んでもらう
+async function pickToday() {
+  const { data: stock } = await db
+    .from('articles')
+    .select('id, category, region, title, lead, summary, body, source_name, source_url')
+    .is('featured_date', null)
+    .order('created_at', { ascending: false })
+    .limit(30);
+  const pool = (stock ?? []).filter((a) => !brokenReason({ ...a, region: normalizeRegion(a.region) })); // 念のため、崩れた記事は選ばない
+  const lengths = await Promise.all(pool.map(async (a) => (a.source_url ? (await fetchArticlePage(a.source_url)).text.length : 0)));
+  const readable = pool.filter((_, i) => lengths[i] >= READABLE);
+  console.log(`\n今日の5本の候補：${pool.length}件（元記事をきちんと読めたもの ${readable.length}件）`);
+
+  const editor = readable.length > 5 ? await askEditor(readable) : { picks: [], avoid: [] };
+  const avoid = new Set(editor.avoid.map((n) => readable[n]));
+  const good = readable.filter((a) => !avoid.has(a));
+
+  const picks: typeof pool = [];
+  const inCategory = (category: string) => picks.filter((a) => a.category === category).length;
+  const add = (articles: typeof pool, perCategory: number) => {
+    for (const a of articles) if (a && picks.length < 5 && !picks.includes(a) && inCategory(a.category) < perCategory) picks.push(a);
+  };
+  // AIの選んだ順 → 残りからカテゴリごとに1本ずつ → 新しい順。見送りの記事と薄い記事は、足りないときだけ使う
+  add(editor.picks.map((n) => readable[n]).filter((a) => a && !avoid.has(a)), 2);
+  add(good, 1);
+  add([...good, ...readable, ...pool], 5);
+  return picks;
 }
 
 async function writeTodayStories() {
@@ -581,6 +651,10 @@ async function main() {
   if (REWRITE) return rewriteArticles();
   if (STORIES) return writeTodayStories();
   if (PAST) return writePastStories();
+  if (args.includes('--preview-picks')) {
+    for (const [i, a] of (await pickToday()).entries()) console.log(`${i + 1}. ${a.title}（${a.category}、${a.source_name}）`);
+    return;
+  }
 
   // 1. 集める
   const all: Candidate[] = [];
@@ -610,14 +684,15 @@ async function main() {
   }
 
   // 情報源が偏らないよう、各情報源の新しいものから交互に並べる
-  const byFeed = FEEDS.map((f) =>
+  const newest = (f: (typeof FEEDS)[number]) =>
     all
       .filter((c) => c.feedUrl === f.url && !seen.has(c.url) && c.title && !SKIP_TITLES.some((re) => re.test(c.title)))
-      .sort((a, b) => b.published - a.published)
-  );
+      .sort((a, b) => b.published - a.published);
   const queue: Candidate[] = [];
-  for (let i = 0; queue.length < LIMIT && byFeed.some((list) => list[i]); i++) {
-    for (const list of byFeed) if (list[i] && queue.length < LIMIT) queue.push(list[i]);
+  for (const lists of [FEEDS.filter((f) => !f.backup).map(newest), FEEDS.filter((f) => f.backup).map(newest)]) {
+    for (let i = 0; queue.length < LIMIT && lists.some((list) => list[i]); i++) {
+      for (const list of lists) if (list[i] && queue.length < LIMIT) queue.push(list[i]);
+    }
   }
   console.log(`\n判定する記事：${queue.length}件（判定済み ${seen.size}件は飛ばしました）\n`);
 
@@ -707,18 +782,7 @@ async function main() {
     await writeTodayStories();
     return writePastStories();
   }
-  const { data: stock } = await db
-    .from('articles')
-    .select('id, category, region, title, lead, summary, body')
-    .is('featured_date', null)
-    .order('created_at', { ascending: false })
-    .limit(30);
-  const pool = (stock ?? []).filter((a) => !brokenReason({ ...a, region: normalizeRegion(a.region) })); // 念のため、崩れた記事は選ばない
-  // カテゴリがばらけるように、まず各カテゴリから1本ずつ、足りなければ新しい順に足す
-  const picks: string[] = [];
-  const used = new Set<string>();
-  for (const a of pool) if (!used.has(a.category) && picks.length < 5) (picks.push(a.id), used.add(a.category));
-  for (const a of pool) if (!picks.includes(a.id) && picks.length < 5) picks.push(a.id);
+  const picks = (await pickToday()).map((a) => a.id);
   for (const [rank, id] of picks.entries()) {
     await db.from('articles').update({ featured_date: today, featured_rank: rank + 1 }).eq('id', id);
   }
