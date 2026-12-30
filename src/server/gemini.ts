@@ -58,6 +58,7 @@ export async function generateJson<T>(options: {
   system: string;
   input: string;
   image?: { data: string; mimeType: string }; // いっしょに見てもらう画像（base64）
+  video?: string; // いっしょに見てもらう公開YouTube動画のURL
   schema: Record<string, unknown>;
   maxOutputTokens?: number;
   thinking?: 'low' | 'medium' | 'high'; // 考える量
@@ -75,12 +76,17 @@ export async function generateJson<T>(options: {
                 { type: 'image', data: options.image.data, mime_type: options.image.mimeType as 'image/jpeg' },
                 { type: 'text', text: options.input },
               ]
-            : options.input,
+            : options.video
+              ? [
+                  { type: 'video', uri: options.video, resolution: 'low' },
+                  { type: 'text', text: options.input },
+                ]
+              : options.input,
           system_instruction: options.system,
           response_format: { type: 'text', mime_type: 'application/json', schema: options.schema },
           generation_config: { max_output_tokens: options.maxOutputTokens ?? 2048, thinking_level: options.thinking ?? 'low' },
         },
-        options.noWait ? { maxRetries: 0, timeout: 90_000 } : undefined
+        options.noWait ? { maxRetries: 0, timeout: options.video ? 180_000 : 90_000 } : undefined
       );
       const used = (tokenUsage[options.model] ??= { calls: 0, input: 0, output: 0, thought: 0 });
       used.calls += 1;

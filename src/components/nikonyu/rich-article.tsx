@@ -5,6 +5,7 @@ import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 
 import { ChevronIcon, Fukumaru } from '@/components/nikonyu/icons';
 import { ArticleImage } from '@/components/nikonyu/ui';
+import { YouTubeComments, YouTubePlayer } from '@/components/nikonyu/youtube';
 import { C, CATEGORIES, fonts } from '@/constants/nikonyu';
 import type { ApiArticle } from '@/lib/api-types';
 
@@ -56,6 +57,24 @@ export function PhotoTitle({ article, label, height, large, children }: { articl
   );
 }
 
+// 動画の記事の先頭。サムネイルには文字が入っていることが多いので、見出しを重ねず、すぐ下に動画を置く
+export function VideoTitle({ article, top }: { article: ApiArticle; top: number }) {
+  const video = article.story?.video;
+  return (
+    <View style={{ paddingTop: top }}>
+      <View style={styles.videoText}>
+        <Text style={[styles.photoMeta, { color: CATEGORIES[article.category].fg }]}>
+          {CATEGORIES[article.category].label}　{article.region}
+        </Text>
+        <Text accessibilityRole="header" style={[styles.titleLarge, { color: C.ink }, headingWeb]}>
+          {article.title}
+        </Text>
+      </View>
+      {video ? <YouTubePlayer video={video} /> : null}
+    </View>
+  );
+}
+
 function Credit({ children, url }: { children: ReactNode; url: string }) {
   return (
     <Text accessibilityRole="link" style={styles.credit} onPress={() => Linking.openURL(url)}>
@@ -90,7 +109,7 @@ export function ArticleStory({ article }: { article: ApiArticle }) {
   return (
     <View>
       <View style={styles.intro}>
-        <HeroCredit article={article} />
+        {story?.video ? null : <HeroCredit article={article} />}
         <Text style={styles.lead}>{article.lead}</Text>
         <Text style={styles.byline}>
           {dateLabel(article.featuredDate)}
@@ -159,6 +178,8 @@ export function ArticleStory({ article }: { article: ApiArticle }) {
         </View>
       ) : null}
 
+      {story?.video && story.videoComments?.length ? <YouTubeComments video={story.video} comments={story.videoComments} /> : null}
+
       {story?.reactions?.length ? (
         <View style={styles.section}>
           <Text accessibilityRole="header" style={[styles.heading, headingWeb]}>
@@ -187,12 +208,12 @@ export function ArticleStory({ article }: { article: ApiArticle }) {
       <View style={styles.source}>
         {article.sourceUrl ? (
           <Text accessibilityRole="link" style={styles.sourceLink} onPress={() => Linking.openURL(article.sourceUrl!)}>
-            元記事を読む：{article.source}
+            {story?.video ? `YouTubeで見る：${story.video.channel}` : `元記事を読む：${article.source}`}
           </Text>
         ) : (
           <Text style={styles.sourceNote}>元記事：{article.source}</Text>
         )}
-        <Text style={styles.sourceNote}>元記事をもとに、AIが書いた記事です</Text>
+        <Text style={styles.sourceNote}>{story?.video ? '動画をもとに' : '元記事をもとに'}、AIが書いた記事です</Text>
       </View>
     </View>
   );
@@ -203,6 +224,7 @@ const PAD = 24;
 const styles = StyleSheet.create({
   photo: { width: '100%', justifyContent: 'flex-end', backgroundColor: '#1B181E', overflow: 'hidden' },
   photoText: { paddingHorizontal: PAD, paddingBottom: 26, gap: 10 },
+  videoText: { paddingHorizontal: PAD, gap: 10 },
   photoMeta: { fontFamily: fonts.body, fontSize: 13, fontWeight: '700', color: '#FFFFFF' },
   title: { fontFamily: fonts.body, fontSize: 22, lineHeight: 32, fontWeight: '900', color: '#FFFFFF' },
   titleLarge: { fontFamily: fonts.body, fontSize: 27, lineHeight: 38, fontWeight: '900', color: '#FFFFFF' },

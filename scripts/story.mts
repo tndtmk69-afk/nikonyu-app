@@ -70,6 +70,8 @@ const WRITE_SYSTEM = `あなたは、世界のいいニュースだけを届け�
 - 人の動き、本人の言葉、具体的な数字は、要約せずにそのまま残す。「さまざまな」「貴重な」のようなぼんやりした言葉ですませない。
 - 「奇跡」「希望を与える」「〜が期待されています」「多くの人に喜ばれています」のような、大げさな言葉や決まり文句は使わない。
 - 元の記事にない事実、数字、気持ちを足さない。翻訳ではなく自分の言葉で組み立て直し、元の記事の文の並びをなぞらない。
+- 元が動画のとき：動画に映っていること、話されていることだけを書く。だれが、どこで、何を見て、どんな言葉でほめたのかを具体的に書く。動画の宣伝文句や再生数は書かない。
+- 元の記事の公開日が1か月以上前のときは、いつの話かが分かるように書く（「この夏」「10月に」など）。
 - 外国の人名や地名は、現地の読みに近いカタカナにする。マイルやフィートの数字は使わない。million は「万」に直す。
 
 手本（この語り口、段落の長さ、並べ方にならう。内容は別の記事のものなので使わない）：
@@ -184,17 +186,21 @@ async function pickPhoto(draft: Draft): Promise<Story['photo']> {
 }
 
 // 章立ての記事を書く。書けなかったときはエラーにする（呼び出し側で、これまでの形の記事のまま残す）
-export async function writeStory(source: string, sourceName: string): Promise<WrittenStory> {
+export async function writeStory(source: string, sourceName: string, extra: { video?: string; publishedAt?: string | null } = {}): Promise<WrittenStory> {
+  const { video } = extra;
+  const dates = `今日：${new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10)}${extra.publishedAt ? `、元の公開日：${extra.publishedAt}` : ''}`;
   const { result: first, model } = await generateWithWriter<Draft>({
     system: WRITE_SYSTEM,
-    input: `情報源：${sourceName}\n本文：${source}`,
+    input: `情報源：${sourceName}\n${dates}\n${video ? '元になる動画（いっしょに送ったもの）の情報' : '本文'}：${source}`,
+    video,
     schema: DRAFT_SCHEMA,
     maxOutputTokens: 6000,
   });
   const { details, subject_queries, ...text } = first;
   const { result: review, model: reviewer } = await generateWithWriter<{ fixes: { wrong: string; right: string }[] }>({
     system: REVIEW_SYSTEM,
-    input: `元記事：\n${source}\n\n日本語の記事：\n${JSON.stringify(text, null, 1)}`,
+    video,
+    input: `${dates}\n${video ? '元になる動画（いっしょに送ったもの。映像と音声に照らして確かめる）の情報' : '元記事'}：\n${source}\n\n日本語の記事：\n${JSON.stringify(text, null, 1)}`,
     schema: REVIEW_SCHEMA,
     maxOutputTokens: 4000,
   });
@@ -220,8 +226,8 @@ export async function writeStory(source: string, sourceName: string): Promise<Wr
       sections: draft.sections,
       quote: draft.quote.text && draft.quote.who ? draft.quote : null,
       comment: draft.comment,
-      reactions: await findReactions(source),
-      photo: await pickPhoto(draft),
+      reactions: video ? [] : await findReactions(source),
+      photo: video ? null : await pickPhoto(draft),
     },
   };
 }

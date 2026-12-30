@@ -6,6 +6,7 @@
 //   npm run ingest -- --stories … 今日の5本のうち、まだ章立てになっていない記事を書き上げる
 //   npm run ingest -- --stories --ids a,b … 指定した記事を章立てで書き直す
 //   npm run ingest -- --past … 一覧に出ている過去の記事のうち、まだ章立てになっていないものを書き上げる
+//   npm run ingest -- --video … 外国の人が日本をほめている動画を1本、記事にする（YOUTUBE_API_KEY が必要）
 //   npm run ingest -- --preview-picks … いま今日の5本を選ぶとどうなるかを表示する（保存しない）
 //   npm run ingest -- --photos-only … 記事は取り込まず、画像のない記事に画像を付ける
 //   npm run ingest -- --photos-only --redo … 画像のある記事も含めて、画像を付け直す
@@ -27,13 +28,17 @@ import { GEMINI_MODELS, generateJson, generateWithWriter, isBusy, tokenUsage } f
 import { generateImage, IMAGE_PROMPT_RULE, isAiImageConfigured } from '../src/server/ai-image.ts';
 import { findPhotoCandidates, PHOTO_QUERY_RULE, type ArticlePhoto } from '../src/server/photos.ts';
 import { findFocus } from './photo-focus.mts';
+import type { Story } from '../src/server/story.ts';
 import { writeStory } from './story.mts';
+import { chooseVideo, findVideos, isYouTubeConfigured, videoImage, videoNames, videoUrl, writeVideoStory } from './videos.mts';
 import { brokenReason, normalizeRegion, proofread, type ArticleText } from './text-quality.mts';
 
 // 各情報源の新しい記事から交互に判定する。同じ記事が複数のRSSにあっても、URLで重複を除く
 const FEEDS: { name: string; url: string; backup?: boolean }[] = [
   { name: 'Good News Network', url: 'https://www.goodnewsnetwork.org/feed/' },
   { name: 'SoraNews24', url: 'https://soranews24.com/feed/' }, // にっぽん・くすっ
+  { name: 'Good News Network', url: 'https://www.goodnewsnetwork.org/tag/japan/feed/' }, // にっぽん（日本の良い話だけ。数か月前のものもある）
+  { name: 'Nippon.com', url: 'https://www.nippon.com/en/feed/' }, // にっぽん（文化や季節。政治や社会問題はAIが外す）
   { name: 'Positive News', url: 'https://www.positive.news/feed/' },
   { name: 'Good News Network', url: 'https://www.goodnewsnetwork.org/category/news/animals/feed/' }, // もふもふ
   { name: 'Good News Network', url: 'https://www.goodnewsnetwork.org/category/news/laughs/feed/' }, // くすっ
@@ -88,7 +93,7 @@ const SYSTEM = `あなたは、世界のいいニュースだけを届ける日�
 - kusu：ちょっと笑える珍しい出来事
 - iyashi：絶景、自然、静かで心が落ち着く話
 - mofu：動物が主役の話
-- nippon：海外から見た日本のいいところ。ただし他の国と比べて下げる話は載せない
+- nippon：海外のメディアが伝える、日本のいいところ（日本の人の行い、研究や技術の成果、文化、暮らし、動物など）。舞台が日本で、日本の人や団体が主役の記事は、ほかの分類にも合っていても nippon にする。日本が少し出てくるだけの記事は入れない。他の国と比べて下げる話は載せない
 
 ${WRITING_RULE}
 - 載せない場合は accept=false にして、reason に理由を短く書く（ほかの項目は空でよい）。
@@ -152,7 +157,7 @@ const STARTED = Date.now();
 const idsIndex = args.indexOf('--ids');
 const IDS = idsIndex >= 0 ? args[idsIndex + 1].split(',') : null;
 const limitIndex = args.indexOf('--limit');
-const LIMIT = limitIndex >= 0 ? Number(args[limitIndex + 1]) : 15;
+const LIMIT = limitIndex >= 0 ? Number(args[limitIndex + 1]) : 18;
 const WAIT_MS = 5000; // 無料枠の「1分あたりの回数」を超えないように、1件ごとに少し待つ
 const USER_AGENT = 'nikonyu-prototype/0.1';
 
@@ -203,17 +208,18 @@ const meta = (html: string, name: string) =>
   html.match(new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${name}["']`, 'i'))?.[1];
 
 // 元記事のページから、本文の段落と、記事の写真（SNSでリンクを貼ったときに出る og:image）を読み取る
-async function fetchArticlePage(pageUrl: string): Promise<{ text: string; image: string | null }> {
+async function fetchArticlePage(pageUrl: string): Promise<{ text: string; image: string | null; publishedAt: string | null }> {
+  const nothing = { text: '', image: null, publishedAt: null };
   try {
     const res = await fetch(pageUrl, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(20_000) });
-    if (!res.ok) return { text: '', image: null };
+    if (!res.ok) return nothing;
     const html = await res.text();
     const description = meta(html, 'og:description') ?? '';
     const paragraphs = [...html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)].map((m) => stripHtml(m[1])).filter((p) => p.length > 40);
     const image = meta(html, 'og:image') ?? meta(html, 'twitter:image') ?? null;
-    return { text: stripHtml([description, ...paragraphs].join(' ')).slice(0, 12000), image: image?.replace(/&amp;/g, '&') ?? null };
+    return { text: stripHtml([description, ...paragraphs].join(' ')).slice(0, 12000), image: image?.replace(/&amp;/g, '&') ?? null, publishedAt: meta(html, 'article:published_time')?.slice(0, 10) ?? null };
   } catch {
-    return { text: '', image: null };
+    return nothing;
   }
 }
 
@@ -525,7 +531,7 @@ async function writeStories(articles: StoryTarget[], until = Infinity) {
         console.log('   元の文章が短いので、これまでの形のままにします');
         continue;
       }
-      const { body, ...written } = await writeStory(page.text, a.source_name);
+      const { body, ...written } = await writeStory(page.text, a.source_name, { publishedAt: page.publishedAt });
       if (DRY_RUN) {
         console.log(JSON.stringify(written, null, 1));
         continue;
@@ -552,6 +558,7 @@ const EDITOR_SYSTEM = `日本語のニュースアプリ「にこにゅー」の
 picks：今朝の5本の番号を、読んでほしい順に並べる。
 - 人や動物の具体的な出来事、意外な発見、思いがけない親切など、物語のあるものを優先する。
 - 1本目は、いちばん多くの人の心をつかむ記事にする。
+- 日本の良い話（nippon）に見送り以外の記事があれば、1本は入れる。
 - カテゴリや国がかたよらないようにする（同じカテゴリは2本まで）。似た話を並べない。
 
 avoid：今朝は選ばないほうがよい記事の番号を、すべて挙げる。
@@ -586,12 +593,12 @@ async function askEditor(articles: { category: string; region: string; title: st
 async function pickToday() {
   const { data: stock } = await db
     .from('articles')
-    .select('id, category, region, title, lead, summary, body, source_name, source_url')
+    .select('id, category, region, title, lead, summary, body, source_name, source_url, story')
     .is('featured_date', null)
     .order('created_at', { ascending: false })
     .limit(30);
   const pool = (stock ?? []).filter((a) => !brokenReason({ ...a, region: normalizeRegion(a.region) })); // 念のため、崩れた記事は選ばない
-  const lengths = await Promise.all(pool.map(async (a) => (a.source_url ? (await fetchArticlePage(a.source_url)).text.length : 0)));
+  const lengths = await Promise.all(pool.map(async (a) => (a.story ? READABLE : a.source_url ? (await fetchArticlePage(a.source_url)).text.length : 0)));
   const readable = pool.filter((_, i) => lengths[i] >= READABLE);
   console.log(`\n今日の5本の候補：${pool.length}件（元記事をきちんと読めたもの ${readable.length}件）`);
 
@@ -609,6 +616,82 @@ async function pickToday() {
   add(good, 1);
   add([...good, ...readable, ...pool], 5);
   return picks;
+}
+
+// ---- 日本の良さを紹介している動画 ----
+
+// 3日に1本までのペースで、外国の人が日本をほめているYouTube動画を記事にして、今日の5本の候補に加える
+async function addVideoArticle() {
+  if (!isYouTubeConfigured()) return;
+  try {
+    const { data } = await db.from('articles').select('source_url, created_at').like('source_url', 'https://www.youtube.com/%').order('created_at', { ascending: false }).limit(300);
+    const past = data ?? [];
+    if (past[0] && Date.now() - Date.parse(past[0].created_at) < 2.5 * 86_400_000) return;
+    const videos = await findVideos(new Set(past.map((a) => a.source_url)), Math.floor(Date.now() / 86_400_000));
+    const video = await chooseVideo(videos);
+    console.log(`\n動画の候補：${videos.length}本${video ? `\n・${video.title}（${video.channel}）` : '（合うものがありませんでした）'}`);
+    if (!video) return;
+    const { body, ...written } = await writeVideoStory(video);
+    if (DRY_RUN) return console.log(JSON.stringify(written, null, 1));
+    const { error } = await db.from('articles').insert({
+      ...written,
+      id: `${todayJst().replace(/-/g, '')}-yt${video.id.replace(/[^A-Za-z0-9]/g, '').toLowerCase()}`,
+      category: 'nippon',
+      region: '日本（海外の動画より）',
+      minutes: readingMinutes(body),
+      body,
+      source_name: `YouTube：${video.channel}`,
+      source_url: videoUrl(video.id),
+      scene: SCENE.nippon.scene,
+      scene_caption: SCENE.nippon.caption,
+      photo: {
+        id: `yt:${video.id}`,
+        src: await videoImage(video.id),
+        alt: `動画の画像：${video.title}`,
+        creator: video.channel,
+        license: 'YouTube',
+        licenseUrl: null,
+        pageUrl: videoUrl(video.id),
+        source: true,
+      } satisfies ArticlePhoto,
+    });
+    if (error) throw new Error(error.message);
+    console.log(`   → ${written.title}（コメント${written.story.videoComments?.length ?? 0}件）`);
+  } catch (e) {
+    console.warn(`△ 動画の記事は今日は作れませんでした：${(e as Error).message}`);
+  }
+}
+
+// YouTube の決まりで、取ってきた情報は30日を超えて持てない。25日たったらコメントを消し、題名とチャンネル名は取り直す。
+// 動画が消えたり埋め込めなくなったりしていたら、動画と画像も外す（文章は残す）
+async function refreshVideos() {
+  const { data } = await db.from('articles').select('id, story, photo').like('source_url', 'https://www.youtube.com/%');
+  const old = ((data ?? []) as { id: string; story: Story | null; photo: ArticlePhoto | null }[]).filter(
+    (a) => a.story?.video && Date.now() - Date.parse(a.story.fetchedAt ?? '2000-01-01') > 25 * 86_400_000
+  );
+  if (old.length === 0 || DRY_RUN) return;
+  const now = isYouTubeConfigured()
+    ? await videoNames(old.map((a) => a.story!.video!.id)).catch((e: Error) => {
+        console.warn(`△ 動画の情報を取り直せませんでした：${e.message}`);
+        return null;
+      })
+    : null;
+  for (const a of old) {
+    const { video, ...story } = a.story!;
+    const name = now?.get(video!.id);
+    // 取り直せなかった日は、コメントだけ先に消して、題名などは次の日にもう一度試す
+    const update = !now
+      ? { story: { ...a.story, videoComments: [] } }
+      : name
+        ? {
+            story: { ...story, videoComments: [], video: { id: video!.id, ...name }, fetchedAt: new Date().toISOString() },
+            photo: a.photo && { ...a.photo, alt: `動画の画像：${name.title}`, creator: name.channel },
+          }
+        : { story: { ...story, videoComments: [] }, photo: null };
+    const { error } = await db.from('articles').update(update).eq('id', a.id);
+    if (error) console.warn(`△ 動画の情報を更新できませんでした（${a.id}）：${error.message}`);
+  }
+  console.log(`\n25日たった動画の記事を手入れしました：${old.length}件`);
 }
 
 async function writeTodayStories() {
@@ -651,6 +734,7 @@ async function main() {
   if (REWRITE) return rewriteArticles();
   if (STORIES) return writeTodayStories();
   if (PAST) return writePastStories();
+  if (args.includes('--video')) return addVideoArticle();
   if (args.includes('--preview-picks')) {
     for (const [i, a] of (await pickToday()).entries()) console.log(`${i + 1}. ${a.title}（${a.category}、${a.source_name}）`);
     return;
@@ -769,6 +853,8 @@ async function main() {
     accepted.push({ id, category });
   }
 
+  await refreshVideos();
+
   // 3. 今日の5本を選ぶ（まだ選んでいなければ）
   if (DRY_RUN) return console.log('\n（--dry-run のため保存していません）');
   const today = todayJst();
@@ -782,6 +868,7 @@ async function main() {
     await writeTodayStories();
     return writePastStories();
   }
+  await addVideoArticle();
   const picks = (await pickToday()).map((a) => a.id);
   for (const [rank, id] of picks.entries()) {
     await db.from('articles').update({ featured_date: today, featured_rank: rank + 1 }).eq('id', id);

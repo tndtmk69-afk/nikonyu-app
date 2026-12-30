@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CommentRow } from '@/components/nikonyu/comment';
 import { BackIcon, ChatIcon, Fukumaru } from '@/components/nikonyu/icons';
-import { ArticleStory, PhotoTitle } from '@/components/nikonyu/rich-article';
+import { ArticleStory, PhotoTitle, VideoTitle } from '@/components/nikonyu/rich-article';
 import { StampButton } from '@/components/nikonyu/stamp-button';
 import { BackHeader, LoadState, Page, text } from '@/components/nikonyu/ui';
 import { C, CATEGORIES, fonts, STAMPS, type StampKind } from '@/constants/nikonyu';
@@ -68,7 +68,7 @@ export default function ArticleScreen() {
 
   return (
     <Page bleed>
-      <PhotoTitle article={article} height={500} large />
+      {article.story?.video ? <VideoTitle article={article} top={insets.top + 84} /> : <PhotoTitle article={article} height={500} large />}
       <ArticleStory key={article.id} article={article} />
 
       <View style={styles.block}>
